@@ -9,7 +9,7 @@
 | 想知道 | 打开 |
 |---|---|
 | 现在什么状态、怎么验、还差什么 | [STATUS.md](STATUS.md) |
-| 怎么用：四个工具、安装、排错、依赖与测试环境 | [OPERATIONS.md](OPERATIONS.md) |
+| 想系统了解：四个工具、安装、排错、依赖与测试环境 | [GUIDE.md](GUIDE.md) |
 | 为什么这么设计（10 条取舍） | `records\dsh-memory_2026-11-05_16-30-56\notes\DECISIONS.md` |
 | 凭什么说它能用 | `records\dsh-memory_2026-11-05_16-49-32\evidence\tests.txt`（74 条） |
 | 为什么用 peer 而不是 dependencies | `records\dsh-memory_2026-11-05_16-49-32\notes\peer-dependencies.md` |
@@ -42,7 +42,7 @@ cd <本目录>
 ```
 ├── README.md          本文件：项目卡
 ├── STATUS.md          当前状态
-├── OPERATIONS.md      操作手册（含 3.5 依赖与测试环境）
+├── GUIDE.md           指南：四个工具、安装、排错、依赖与测试环境
 ├── index.js           入口：apply + export Config
 ├── src\               13 个模块（新增 schema.js：Config 定义，默认值复用 DEFAULTS）
 ├── test\              9 个测试文件，74 条用例
