@@ -1,6 +1,6 @@
 # dsh-memory · 了解这个项目
 
-> 速览看 [GUIDE.md](GUIDE.md)，当前状态与验收看 [STATUS.md](STATUS.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
+> 速览、当前状态与验收看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 >
 > 版本：1.0.0 · 当前状态：**已安装于 `desktop` profile**（entry `include:dsh-memory`；运行版代码位于 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，工作副本在本目录）
 > 数据目录：`C:\Users\13456\.dsh\engram\` · 数据库：`engram.db`（SQLite，WAL）
