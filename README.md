@@ -2,9 +2,9 @@
 
 > 速览、当前状态与验收看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 >
-> 版本：1.0.0 · 当前状态：**已安装于 `desktop` profile**（entry `include:dsh-memory`；运行版代码位于 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，工作副本在本目录）
+> 版本：1.0.0 · 当前状态：**已安装于 `desktop` profile**；74 条测试全绿，浏览器配置页已验证（以 [WORKSPACE.md](../../WORKSPACE.md) 项目索引为准）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：`C:\Users\13456\.dsh\engram\` · 数据库：`engram.db`（SQLite，WAL）
-> 依赖：无（只用 Node 内置 `node:sqlite` / `node:fs`），不联网，无删除接口。
+> 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer（见 §3.5）；持久化使用 Node 内置 `node:sqlite` / `node:fs`，不联网，无删除接口。
 
 ---
 
@@ -16,7 +16,7 @@
 |---|---|---|---|---|
 | `memory_save` | 记录刚完成的任务（成功或失败） | ✅ 写 1 条 `episodes` | ✅ 走写入门 | 否（每调用一次一条） |
 | `memory_recall` | 检索记忆，**先返回摘要**（episodes），不够再补 memories | ✅ 只更新 `hits`/`last_hit_at` | ❌ | — |
-| `memory_open` | 按 id 取回原文 | ✅ 只更新 `hits` | ❌ | — |
+| `memory_open` | 按 id 取回原文 | ✅ 只更新 `hits`/`last_hit_at` | ❌ | — |
 | `memory_stats` | 只读查看容量、计数器、淘汰状态 | ❌ | ❌ | — |
 
 除此之外还有**自动写入**（不需要模型调用）：
@@ -116,17 +116,17 @@
 | `items[].time` | 结束时间（epoch ms） |
 | `items[].title` / `action` / `flow[]` / `outcome` | 摘要四要素 |
 | `items[].project` | 项目名，全局记忆为 `null` |
-| `items[].hits` | 该条在**本进程激活时**的累计召回/打开次数；之后的自增只落库、不回写卡片（见 §7） |
+| `items[].hits` | 该条在索引载入时（激活后新写入的行则为写入时）的累计召回/打开次数；之后的自增只落库、不回写卡片（见 §7） |
 | `items[].memoryIds` | 仅 `source=memory` 时出现 |
-| `total` | 本次返回的卡片数（被 `limit` 截断后） |
+| `total` | 候选卡片数（`limit` 截断后、token 预算截断前）；预算截断时可能大于 `items.length` |
 | `hint` | 提示语：无结果 / 被 token 预算截断 / 可继续 open |
 
 **行为**
 
-- 打分 = `RRF(BM25, 余弦)` × 时间衰减；词法走 JS 侧 BM25（含中文二元组），向量是 384 维本地哈希向量（int8）。
+- 打分 = `RRF(BM25, 余弦)` × 时间衰减；词法走 JS 侧 BM25（自实现中文二元组/三元组，未用 SQLite FTS5 trigram），向量是 384 维本地哈希向量（int8）。
 - 在 `limit` 名额内先填 episodes；被已返回 episode 覆盖的 memories 不重复出现。
-- 单次总预算 `recallTokenBudget`（默认 5200 token），超出截断并在 `hint` 说明。
-- 返回的每条都会 `hits += 1`（落盘，上限 2147483647）；卡片里的 `hits` 取自内存索引的**激活时快照**，不随后续召回更新（淘汰排序读库里的真实计数，所以排序不受影响）。
+- 单次总预算 `recallTokenBudget`（默认 5200 token，按 CJK 与拉丁字符估算，不是 BPE 计数），超出截断并在 `hint` 说明；至少保留 1 条，因此单条可能超过预算。
+- 返回的每条都会 `hits += 1`（落盘，上限 2147483647）；卡片里的 `hits` 取自内存索引的载入时快照（激活后新写入的行取写入时快照），不随后续召回更新（淘汰排序读库里的真实计数，所以排序不受影响）。
 
 **真实调用**
 
@@ -158,13 +158,14 @@
 | 名称 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `ids` | string[] | ✅ | `memory_recall` 返回的 id；`ep_` 会展开 |
-| `maxChars` | integer | | 每条上限，默认 8000，超出截断并标注 |
+| `maxChars` | integer | | 每条上限，默认 8000，超出截断并标注；最小 200，非数字按 8000 |
 
 **返回**
 
 | 字段 | 说明 |
 |---|---|
 | `items[].id` | memory id |
+| `items[].kind` | 恒为 `memory` |
 | `items[].title` / `time` / `summary` | 摘要信息 |
 | `items[].body` | 带时间戳的原文（每段 `## YYYY-MM-DD HH:mm:ss 用户/助手/工具`） |
 | `items[].truncated` | 是否被 `maxChars` 截断 |
@@ -209,6 +210,7 @@
 | `protectedEntries` | 保护期内的条目数 = `entries - evictableEntries` |
 | `nextEvictCandidates` | 本次真正可能处理的条数 = `min(nextEvictCount, evictableEntries)` |
 | `recentEvictions[]` | 本次插件激活内最近 5 次淘汰审计（`n` 条、处理了谁） |
+| `resume[]` | 最近 3 条会话恢复诊断 |
 | `dbPath` | 数据库绝对路径 |
 
 **真实调用（三个时间点）**
@@ -244,28 +246,39 @@
 
 实际安装目录（本机）：`C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；
 profile 的 `node_modules\@local\dsh-memory` 是指向它的 junction。
-本文所在目录是**工作副本** `projects\dsh-memory\dsh-memory_2026-11-05_16-49-32`，与运行版同源但互不影响；归档快照在 `archive\dsh-memory\dsh-memory_2026-11-05_16-30-56`。
+本文所在目录是**工作副本** `projects\dsh-memory`，与运行版分离且互不影响；历史时间戳目录已取消，迁移决定见 [2026-11-05 git 迁移记录](../../records/dsh-memory/notes/2026-11-05-git-migration.md)。
 
 ```
 <实际安装目录>\
   package.json          name=@local/dsh-memory, type=module, dsh.bundle.patch
   cordis.patch.yml      - insert: [{ id: dsh-memory, name: '@local/dsh-memory' }]
   index.js              apply(ctx, config)
+  client.js             浏览器配置卡片（Plugins 页）
   src/*.js              13 个模块（含 schema.js）
   locale/{en,zh}.json   Plugin Manager 里显示的名称与描述
   icon.svg              图标
   test/*.test.mjs       9 个测试文件、74 条用例
 ```
 
-`package.json` 关键字段：
+本工作副本的 `package.json` 关键字段（依赖段与运行版的差异见 §3.5）：
 
 ```json
 {
   "name": "@local/dsh-memory",
   "type": "module",
   "main": "index.js",
-  "exports": { ".": "./index.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "0.2.1-rc.5",
     "@deepseek-ai/schemastery": "3.18.5"
@@ -293,7 +306,7 @@ plugin_manager { action: "install_bundle", target: "C:\\Users\\13456\\Desktop\\d
 原因：插件 `import` 了 `@deepseek-ai/dsh-tools`（`defineTool`）和 `@deepseek-ai/schemastery`，而 workspace bundle 的解析路径里没有这两个包。
 修复：改成**零 harness 依赖**——用 `ctx.tools.register({...})` 注册纯对象定义（`parameters` 直接写 JSON Schema），配置默认值改在 `src/config.js` 里处理，不再导出 `Config` schema。
 
-> 这一段只记录当时发生了什么。本实例（`2026-11-05_16-49-32`）已改回 peer 依赖 + 真实 `import`，做法见 3.5。
+> 这一段只记录早期安装失败的历史。当前工作副本已采用 peer 依赖 + 真实 `import`，做法见 §3.5。
 
 ### 3.3 重新激活
 
@@ -317,7 +330,7 @@ plugin_manager { action: "set_plugin", target: "include:dsh-memory", enabled: tr
 
 ### 3.4 后续升级 / 卸载
 
-- **改代码后**：改 junction 目标目录（本机 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`），再 `set_plugin false` → `set_plugin true`；不要改 Desktop 审查副本，也不要重复 `install_bundle`。
+- **改代码后**：如需更新运行版，显式同步到 junction 目标目录（本机 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`），再 `set_plugin false` → `set_plugin true`；只改 `projects\dsh-memory` 工作副本不会更新运行版，也不要重复 `install_bundle`。
 - **重装**：`remove_bundle { target: "@local/dsh-memory" }` → 再 `install_bundle { target: <绝对路径> }`。
 - **配置来源**：
   1. `src/config.js` 的 `DEFAULTS` 是唯一默认值来源；
@@ -328,7 +341,7 @@ plugin_manager { action: "set_plugin", target: "include:dsh-memory", enabled: tr
 
 ### 3.5 依赖与测试环境
 
-运行时依赖只有两条 **peer**：
+本工作副本的运行时依赖只有两条 **peer**：
 
 ```json
 "peerDependencies": {
@@ -337,19 +350,19 @@ plugin_manager { action: "set_plugin", target: "include:dsh-memory", enabled: tr
 }
 ```
 
-- 插件以 `link:` 装进外部目录时，DSH 的 linked-root 解析只把 **`peerDependencies` 里列出的名字** 映射到运行时安装的那一份；写成 `dependencies` 会落一份物理副本，反而不走映射。依据见 `records\dsh-memory_2026-11-05_16-49-32\notes\peer-dependencies.md`。
-- peer 版本必须等于运行时版本（当前 `0.2.1-rc.5`），否则兼容性预检会拒绝加载；DSH 升级后同步改这里。
+- 插件以 `link:` 装进外部目录时，DSH 的 linked-root 解析只把 **`peerDependencies` 里列出的名字** 映射到运行时安装的那一份；写成 `dependencies` 会落一份物理副本，反而不走映射。现有核对依据见 [2026-11-25 文档与代码核对](../../records/dsh-memory/evidence/2026-11-25-文档与代码核对.txt)。
+- **版本风险**：本工作副本仍 pin `0.2.1-rc.5`；上述报告记录当时运行时为 `0.2.2-rc.1`、运行版已把 `dsh-tools` 放宽为 `>=0.2.2-rc.1`，两份 `package.json` 的依赖段不同。本轮未重测插件、未修改依赖，也未重新核对当前运行时；安装或升级前必须核对目标运行时与运行版的实际声明，不能把这里的旧 pin 当作通用兼容范围。
 - `devDependencies` 那 19 个包只为本地单测：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
-- 重建测试依赖：
+- 当前工作副本没有 `node_modules` 与 `pnpm-lock.yaml`。需要重跑测试时，按需重建依赖：
 
 ```powershell
 $node = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
 $pnpm = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.cjs"
-cd projects\dsh-memory\dsh-memory_2026-11-05_16-49-32
-& $node $pnpm install --store-dir ..\..\..\scratch\pnpm-store
+cd projects\dsh-memory
+& $node $pnpm install --store-dir ..\..\scratch\pnpm-store
 ```
 
-> `pnpm` 默认把 store 写到工作区外，会被沙箱拒绝；本机固定在 `scratch\pnpm-store`。`pnpm add` 时要显式带 `--store-dir`。
+> `pnpm` 默认把 store 写到工作区外，会被沙箱拒绝；这里显式使用工作区内的 `scratch\pnpm-store`。`pnpm add` 时也要显式带 `--store-dir`。本轮没有执行安装或测试命令。
 
 ---
 
@@ -363,7 +376,7 @@ C:\Users\13456\.dsh\engram\
   log\plugin.log       3.7 KB 每次激活的配置与 resume 诊断
 ```
 
-> 以上为 2026-11-04 20:49 的实测快照；运行期间还会出现 `engram.db-wal` / `engram.db-shm`。
+> 以上为 2026-11-04 20:49 的实测快照；运行期间还会出现 `engram.db-wal` / `engram.db-shm`。journal 超过分片切换阈值后会生成同日的 `YYYY-MM-DD-2.md` 等后续分片；单次追加可使当前分片略超阈值。
 
 ### 三张业务表 + 一张计数器表
 
@@ -488,7 +501,7 @@ meta: g_avg = 6732.0625
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `true` | 总开关 |
-| `dataDir` | `~/.dsh/engram` | 数据目录 |
+| `dataDir` | `''` | 空串时解析为 `DSH_HOME/engram`；未设 `DSH_HOME` 时为 `~/.dsh/engram` |
 | `capacityBytes` | `1073741824` | **L**，1 GiB |
 | `evictGraceDays` | `7` | 淘汰保护期（天）；`0` = 关闭保护（旧行为） |
 | `gapMinutes` | `60` | 空闲多久总结 |
@@ -497,7 +510,7 @@ meta: g_avg = 6732.0625
 | `recallLimit` | `5` | 默认返回条数 |
 | `recallTokenBudget` | `5200` | 单次召回 token 预算 |
 | `detailMaxChars` | `24000` | 单条原文上限 |
-| `journalMaxBytes` | `1048576` | journal 轮转上限，1 MiB（不计入 L） |
+| `journalMaxBytes` | `1048576` | journal 分片切换阈值，1 MiB（不计入 L）；最后一次追加可让分片略超，同日后续分片命名为 `YYYY-MM-DD-2.md` 等 |
 | `includeSubagents` | `false` | 是否记录子代理会话；false 时自动采集与 `memory_save` 都跳过子代理 |
 | `recencyBoost` | `0.15` | 时间衰减权重 |
 
@@ -515,7 +528,7 @@ profile 覆盖示例（`config` 整体替换、不深合并，必须重述全部
 
 > `capacityBytes` 变化时，插件激活阶段会用缓存的 `g_avg` 立即重算 `alpha`，并写入 `meta.capacity_bytes`；`memory_stats.capacityAtRecompute` 可用于确认。
 >
-> 注：插件从 `src/schema.js` 导出 `Config`（schemastery），Settings/Plugin Manager 可以渲染配置表单并做类型校验；默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs` 有一条用例校验两者不漂移。
+> 注：插件从 `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 volatile 标记；实际配置表单由 `client.js` 在 Plugins 页注册，`index.js` 已通过 `settings.configure({ auto: false })` 关闭 Host 自动合成表单。默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs` 有一条用例校验两者不漂移。浏览器配置页已验证；保存后仍需重载插件或重启才能改变已运行实例。
 
 ---
 
@@ -551,7 +564,7 @@ profile 覆盖示例（`config` 整体替换、不深合并，必须重述全部
 - 每条 `hits` 达到 2147483647 后不再增长（不回绕），此时它在淘汰序列里永远排最后。
 - **保护期内可能超过 L**：全部条目都在 `evictGraceDays`（默认 7 天）内时 `planned=0`，本次不淘汰，库可暂时超过 `capacityBytes`；出保后按 `floor(α×N)` 逐次消化，不会一次性清空。把 `capacityBytes` 调得很小（如测试用的 1 MiB）时这个窗口会很明显，可把 `evictGraceDays` 设为 0 或调小。
 - `embedDims` 变更后会在下次启动时全量重编码；1 GiB 库首次切换维度会延长激活时间，日志会打印 `reindexed N rows`。
-- `memory_recall` 卡片里的 `hits` 是**插件激活时**的快照，不会随后续召回/打开增长；真实计数在库里的 `hits` 列（淘汰排序用它），`memory_stats` 不展示。`total` 是本次返回的卡片数。
+- `memory_recall` 卡片里的 `hits` 是索引载入时（激活后新写入的行则是写入时）的快照，不会随后续召回/打开增长；真实计数在库里的 `hits` 列（淘汰排序用它），`memory_stats` 不展示。`total` 是 `limit` 截断后的候选数，token 预算截断时可能大于 `items.length`。
 - `recentEvictions` 只保留本次插件激活内的记录，重载后为空；历史审计仍在 `log/maintenance.jsonl`。
 - **重载会切开当前回合**：插件不持久化"本回合未写完的缓冲"，重载后靠 `Capture.resume()` 从 `snapshotEvents()` 重放到最后一个 `turn/end`，并回填本回合已创建的 `explicit_save` episode。历史数据不受影响，但重载瞬间到 resume 之间若恰好有事件提交，那一小段可能缺失（正常情况下同步执行，不会发生）。
 - **空闲计时器不持久化，但闲置时长可重算**：DSH 为每条事件记录了 `time`，激活时 `Capture.reconcileIdle()` 用会话事件里最后一条的时间重算空闲——已超过 `gapMinutes` 就立即补一条 `idle_1h`，否则按剩余时间重挂计时器；新事件到来时也会先校验一次空档（`checkIdleGap()`）。所以重启不会丢"该结的段"。

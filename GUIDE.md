@@ -1,24 +1,23 @@
 # dsh-memory
 
-> **阶段：进行中（未安装到任何 profile）**｜开始：2026-11-05 16:49:32｜最近更新：2026-11-05 22:50
+> **状态：已安装；74 条测试全绿；浏览器配置页已验证**｜开始：2026-11-05 16:49:32｜最近核对：2026-12-03（仅文档）
 > 一句话：本地记忆库插件。把每轮对话切成 episode，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰。
-> 本实例从 `archive\dsh-memory\dsh-memory_2026-11-05_16-30-56\` 复制后改回依赖 `@deepseek-ai/dsh-tools`（`defineTool`）与 `@deepseek-ai/schemastery`（`Config`），peer 声明 + 本地测试依赖已就位；**未安装到任何 profile**。
+> `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的目录。本轮未重测插件。
 
 ## 现在能做什么
 
-源码已真实使用 `defineTool` 与 `Config`；9 个测试文件 74 条全绿；浏览器配置页已加；Host 上还没验证过。
+源码已真实使用 `defineTool` 与 `Config`；9 个测试文件 74 条全绿；浏览器配置页已验证。当前状态以 [WORKSPACE.md](../../WORKSPACE.md) 的项目索引为准，本轮只同步文档，没有重新运行测试或验证配置页。
 
 ## 先看哪
 
 | 想知道 | 打开 |
 |---|---|
 | 想系统了解：四个工具、安装、配置、排错、依赖与测试环境 | [README.md](README.md) |
-| 为什么这么设计（10 条取舍） | `records\dsh-memory_2026-11-05_16-30-56\notes\DECISIONS.md` |
-| 凭什么说它能用 | `records\dsh-memory_2026-11-05_16-49-32\evidence\tests.txt`（74 条） |
-| 为什么用 peer 而不是 dependencies | `records\dsh-memory_2026-11-05_16-49-32\notes\peer-dependencies.md` |
-| 配置页怎么做、怎么验证的 | `records\dsh-memory_2026-11-05_16-49-32\notes\config-page.md` |
+| 当前项目状态与工作区约定 | [WORKSPACE.md](../../WORKSPACE.md) |
+| README 与源码、配置、运行目录的核对依据 | [2026-11-25 文档与代码核对](../../records/dsh-memory/evidence/2026-11-25-文档与代码核对.txt) |
+| 为什么改成单副本、项目内 git | [2026-11-05 git 迁移记录](../../records/dsh-memory/notes/2026-11-05-git-migration.md) |
 
-> 本实例的记录在 `records\dsh-memory_2026-11-05_16-49-32\`，下文写的 `records\` 都指它；上一实例（归档快照）的记录在 `records\dsh-memory_2026-11-05_16-30-56\`。
+> 早期带时间戳的 `records\dsh-memory_2026-*` 目录及其中的 `tests.txt`、`DECISIONS.md` 等文件已不在工作区，不再作为链接目标。74 条全绿与配置页已验证的当前事实以 `WORKSPACE.md` 为准；现存核对报告只提供源码与历史实机旁证。
 
 ## 怎么跑
 
@@ -26,29 +25,26 @@
 $node = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
 $pnpm = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.cjs"
 cd projects\dsh-memory
-& $node $pnpm install --store-dir ..\..\scratch\pnpm-store   # 重建测试依赖（node_modules 已在，可跳过）
+& $node $pnpm install --store-dir ..\..\scratch\pnpm-store   # 按需重建测试依赖；当前无 node_modules
 & $node test\rank.test.mjs                                     # 单文件；9 个文件逐个跑
 ```
 
-> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），证据是逐文件执行得到的。
+> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），既有 74 条全绿结果是逐文件执行得到的。本轮没有执行以上命令。
 
 ## 还差什么
 
-1. **配置页未验证**：`client.js` 还没在真实页面上跑过；命名空间 id、卡片是否出现、保存是否被接受都要装上去看。
-2. **保存后要重载才生效**：插件在激活时快照配置，`form.mutate` 只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。
-3. **Host 未验证**：按决定这次不装 profile，所以 `peer` 映射是否真的命中运行时那一份，只有静态依据，没有实测。
-4. **版本耦合未定策略**：peer 写死 `0.2.1-rc.5`，DSH 升级后会被兼容性预检拦下，需要改这里或改用 `engines.dsh`。
-5. **工具行为有变化**：`defineTool` 会先校验参数（缺必填直接报 `INVALID_ARGS`），参数对象也不再封闭（没有 `additionalProperties: false`）。模型侧体验需要装上去才能观察。
+1. **保存后要重载才生效**：插件在激活时快照配置，`form.mutate` 只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。
+2. **依赖版本仍需在升级时核对**：本工作副本的 peer 仍写 `0.2.1-rc.5`；2026-11-25 核对报告记录当时运行时为 `0.2.2-rc.1`、运行版已改用 `>=0.2.2-rc.1`。本轮未改 `package.json`，也未重新核对当前运行时；安装或升级前以目标运行时与运行版的实际声明为准。
+3. **副本不会自动同步**：本目录改动不影响运行版；需要更新运行版时，应显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。
 
 ## 已做
 
-- 从 `archive\dsh-memory\dsh-memory_2026-11-05_16-30-56\` 复制 30 个文件（代码 + 测试 + 文档）。
-- `package.json` 加 `peerDependencies`：`@deepseek-ai/dsh-tools` `0.2.1-rc.5`、`@deepseek-ai/schemastery` `3.18.5`。
+- `package.json` 加 `peerDependencies`：本工作副本声明 `@deepseek-ai/dsh-tools` `0.2.1-rc.5`、`@deepseek-ai/schemastery` `3.18.5`。
 - `src\tools.js` 四个工具改 `defineTool`：参数换 DSL（`required: true` 写在字段上），`output.schema` 用 `{ type: 'json' }`。
 - `src\schema.js` 新增 `Config`，13 个字段默认值直接引用 `src\config.js` 的 `DEFAULTS`；`index.js` 重新导出。
-- 本地测试装 19 个 `devDependencies`（`dsh-tools` 的静态导入闭包），`pnpm-lock.yaml` 入库。
-- `client.js` 按内置插件写法重做：11 个运行期字段改 `.volatile()`，页面经 `ctx.configForms.whileServed` 注册到 `plugins.item`。
-- 9 个测试文件 74 条全绿，证据见 `records\…\evidence\tests.txt`。
+- 本地测试声明 19 个 `devDependencies`（`dsh-tools` 的静态导入闭包）；当前目录没有 `pnpm-lock.yaml` 与 `node_modules`，需要测试时先重建依赖。
+- `client.js` 按内置插件写法实现：11 个运行期字段使用 `.volatile()`，页面经 `ctx.configForms.whileServed` 注册到 `plugins.item`；配置页已验证。
+- 9 个测试文件 74 条全绿；当前状态见 `WORKSPACE.md`，本轮未重测。
 
 ## 怎么验
 
@@ -66,7 +62,7 @@ cd projects\dsh-memory
 1. `& $node -e "import('./index.js').then(m=>console.log(typeof m.Config))"` 输出 `function`。
 2. `& $node -e "import('@deepseek-ai/dsh-tools').then(m=>console.log(typeof m.defineTool))"` 输出 `function`。
 3. 9 个测试文件退出码都是 0（`capture.test.mjs` 的 stderr 里 `disk full` 是故意模拟）。
-4. 若以后装进 profile：`plugin_manager { action: "list_plugins" }` 中 `@local/dsh-memory` 为 enabled 且无 failed，日志出现 `[dsh-memory] ready`。
+4. 安装或重载后，在 `plugin_manager { action: "list_plugins" }` 中检查 `@local/dsh-memory` 为 enabled 且无 failed，并确认日志出现 `[dsh-memory] ready`。
 
 ## 风险 / 已知问题
 
@@ -75,13 +71,14 @@ cd projects\dsh-memory
 - **devDependencies 只是测试环境**：Host 不安装它们；误以为会被打包会得出错误结论。
 - **副本与运行版分离**：本目录改动不影响 `Documents\deepseek-harness-plugins\dsh-memory`，也不影响正在使用的记忆库。
 - **Config 默认值与 DEFAULTS 双源**：靠 `test/modules.test.mjs` 防漂移，改字段要两处一起看（schema 引用 DEFAULTS，数值只有一处）。
+- **工具行为有变化**：`defineTool` 会先校验参数（缺必填直接报 `INVALID_ARGS`），参数对象也不再封闭（没有 `additionalProperties: false`）；与早期纯对象注册方式的行为差异仍需在使用中注意。
 
 ## 三个位置
 
 | 位置 | 是什么 |
 |---|---|
-| 本目录 | **工作副本**，没有安装到任何 profile |
-| `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory` | **运行版**，`desktop` profile 的活动插件，本副本未触碰 |
+| 本目录 | **工作副本**，不是 profile 直接加载的目录 |
+| `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory` | **运行版**，`desktop` profile 指向它，与本工作副本分离 |
 | `C:\Users\13456\.dsh\engram\engram.db` | 记忆数据，与代码副本无关 |
 
 ## 目录
@@ -90,12 +87,14 @@ cd projects\dsh-memory
 ├── GUIDE.md           本文件：速览卡 + 状态
 ├── README.md          了解项目：四个工具、安装、排错、依赖与测试环境
 ├── index.js           入口：apply + export Config
+├── client.js          浏览器配置卡片
 ├── src\               13 个模块（schema.js：Config 定义，默认值复用 DEFAULTS）
 ├── test\              9 个测试文件，74 条用例
 ├── package.json       peerDependencies + 测试用 devDependencies
-├── pnpm-lock.yaml     测试依赖锁
-├── node_modules\      仅测试用（Host 不安装，运行时走 peer 映射）
-└── locale\ icon.svg cordis.patch.yml
+├── cordis.patch.yml   插件注入声明
+├── locale\            en.json、zh.json
+├── icon.svg           插件图标
+└── .gitignore         忽略 node_modules、tmp 等本地文件
 ```
 
-证据、决策记录都在 `records\dsh-memory_2026-11-05_16-49-32\`，不放在项目目录里。
+证据与决策记录放在 `records\dsh-memory\`，不放在项目目录；现存文件为上面链接的核对报告与 git 迁移记录。
