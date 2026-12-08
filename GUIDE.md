@@ -1,6 +1,6 @@
 # dsh-memory
 
-> **状态：已安装；74 条测试全绿；浏览器配置页已验证**｜开始：2026-11-05 16:49:32｜最近核对：2026-12-03（仅文档）
+> **状态：已安装；74 条测试全绿；浏览器配置页已验证**｜开始：2026-11-05 16:49:32｜最近核对：2026-12-09（只读核对代码 + 改提示词）
 > 一句话：本地记忆库插件。把每轮对话切成 episode，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的目录。本轮未重测插件。
 
@@ -34,7 +34,7 @@ cd projects\dsh-memory
 ## 还差什么
 
 1. **保存后要重载才生效**：插件在激活时快照配置，`form.mutate` 只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。
-2. **依赖版本仍需在升级时核对**：本工作副本的 peer 仍写 `0.2.1-rc.5`；2026-11-25 核对报告记录当时运行时为 `0.2.2-rc.1`、运行版已改用 `>=0.2.2-rc.1`。本轮未改 `package.json`，也未重新核对当前运行时；安装或升级前以目标运行时与运行版的实际声明为准。
+2. **工作副本 `package.json` 的 peer 未跟运行版**：运行时 `0.2.2-rc.5`、运行版 peer `>=0.2.2-rc.1`，工作副本仍 pin `0.2.1-rc.5`；要重跑测试或重装工作副本得先对齐（改它需要重建测试依赖，本轮未做）。
 3. **副本不会自动同步**：本目录改动不影响运行版；需要更新运行版时，应显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。
 
 ## 已做
@@ -72,6 +72,10 @@ cd projects\dsh-memory
 - **副本与运行版分离**：本目录改动不影响 `Documents\deepseek-harness-plugins\dsh-memory`，也不影响正在使用的记忆库。
 - **Config 默认值与 DEFAULTS 双源**：靠 `test/modules.test.mjs` 防漂移，改字段要两处一起看（schema 引用 DEFAULTS，数值只有一处）。
 - **工具行为有变化**：`defineTool` 会先校验参数（缺必填直接报 `INVALID_ARGS`），参数对象也不再封闭（没有 `additionalProperties: false`）；与早期纯对象注册方式的行为差异仍需在使用中注意。
+- **project 过滤会漏掉全局记忆**：`search.js` 只跳过 `project` 非空且不匹配的行，但调用方总会传当前目录名，所以 `project` 为 `null` 的全局记忆在默认 `scope: project` 下检索不到；要跨项目找用 `scope: 'all'`。
+- **recall 条数上限是 limit 本身**：episodes 先占名额，剩余名额才给 memories，合计不会再超过 `limit`；不要把它理解成「两类各 limit 条」。
+- **memory_open 取到的不是完整原文**：工具调用只留参数首行（≤60/200 字符）、工具结果只留首尾 400 字符（`summarize.js`），长 detail 也按 60/40 掐头去尾；需要全文时去 `journal\YYYY-MM-DD.md`。
+- **memory_save 首写不淘汰**：`g_avg` 为空时只写入 g_avg/alpha 就返回，`n=0`，淘汰从第二次写入才开始（README 表格写的「走写入门」指走这条路径，不指真的删）。
 
 ## 三个位置
 
@@ -88,7 +92,7 @@ cd projects\dsh-memory
 ├── README.md          了解项目：四个工具、安装、排错、依赖与测试环境
 ├── index.js           入口：apply + export Config
 ├── client.js          浏览器配置卡片
-├── src\               13 个模块（schema.js：Config 定义，默认值复用 DEFAULTS）
+├── src\               13 个模块（schema.js：Config 定义，默认值复用 DEFAULTS；prompt.js：注入的 tool:memory 提示词；tools.js：四个工具注册）
 ├── test\              9 个测试文件，74 条用例
 ├── package.json       peerDependencies + 测试用 devDependencies
 ├── cordis.patch.yml   插件注入声明

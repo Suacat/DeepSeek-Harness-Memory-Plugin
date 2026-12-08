@@ -4,7 +4,7 @@
 >
 > 版本：1.0.0 · 当前状态：**已安装于 `desktop` profile**；74 条测试全绿，浏览器配置页已验证（以 [WORKSPACE.md](../../WORKSPACE.md) 项目索引为准）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：`C:\Users\13456\.dsh\engram\` · 数据库：`engram.db`（SQLite，WAL）
-> 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer（见 §3.5）；持久化使用 Node 内置 `node:sqlite` / `node:fs`，不联网，无删除接口。
+> 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §3.5）；持久化使用 Node 内置 `node:sqlite` / `node:fs`，不联网，无删除接口。
 
 ---
 
@@ -280,7 +280,7 @@ profile 的 `node_modules\@local\dsh-memory` 是指向它的 junction。
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.5",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1",
     "@deepseek-ai/schemastery": "3.18.5"
   }
 }
@@ -341,18 +341,18 @@ plugin_manager { action: "set_plugin", target: "include:dsh-memory", enabled: tr
 
 ### 3.5 依赖与测试环境
 
-本工作副本的运行时依赖只有两条 **peer**：
+运行时依赖只有两条 **peer**：
 
 ```json
 "peerDependencies": {
-  "@deepseek-ai/dsh-tools": "0.2.1-rc.5",
+  "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1",
   "@deepseek-ai/schemastery": "3.18.5"
 }
 ```
 
 - 插件以 `link:` 装进外部目录时，DSH 的 linked-root 解析只把 **`peerDependencies` 里列出的名字** 映射到运行时安装的那一份；写成 `dependencies` 会落一份物理副本，反而不走映射。现有核对依据见 [2026-11-25 文档与代码核对](../../records/dsh-memory/evidence/2026-11-25-文档与代码核对.txt)。
-- **版本风险**：本工作副本仍 pin `0.2.1-rc.5`；上述报告记录当时运行时为 `0.2.2-rc.1`、运行版已把 `dsh-tools` 放宽为 `>=0.2.2-rc.1`，两份 `package.json` 的依赖段不同。本轮未重测插件、未修改依赖，也未重新核对当前运行时；安装或升级前必须核对目标运行时与运行版的实际声明，不能把这里的旧 pin 当作通用兼容范围。
-- `devDependencies` 那 19 个包只为本地单测：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
+- **版本规则**：peer 必须覆盖当前运行时（本机 `runtime.json` 为 `0.2.2-rc.5`）。运行版已把 `dsh-tools` 放宽为 `>=0.2.2-rc.1`；本工作副本目录里的 `package.json` 仍是旧的 `0.2.1-rc.5` 精确 pin（未改，改它需要重建测试依赖），只跑测试以外别把它当兼容范围。DSH 升级后两台（运行版、工作副本）一起看。
+- `devDependencies` 那 19 个包只为本地单测（本工作副本写的是旧版 0.2.1-rc.5，运行版写的是 `>=0.2.2-rc.1`；重建时按运行版对齐）：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
 - 当前工作副本没有 `node_modules` 与 `pnpm-lock.yaml`。需要重跑测试时，按需重建依赖：
 
 ```powershell
@@ -575,7 +575,7 @@ profile 覆盖示例（`config` 整体替换、不深合并，必须重述全部
 | 现象 | 原因 / 处理 |
 |---|---|
 | 工具不出现 | `plugin_manager list_plugins` 看 `include:dsh-memory` 的 `fiberPhase`；`null` 表示没激活，`set_plugin` 关开一次 |
-| `ERR_MODULE_NOT_FOUND` | 先看 `package.json` 的 `peerDependencies` 是否列了该包、版本是否等于运行时版本；不要改成 `dependencies`（会走物理副本，且缺 peer） |
+| `ERR_MODULE_NOT_FOUND` / 兼容性预检拒绝 | 先看 `package.json` 的 `peerDependencies` 是否列了该包、版本范围是否覆盖当前运行时（`runtime.json` 的 `desktopVersion`）；不要改成 `dependencies`（会走物理副本，且缺 peer） |
 | 召回为空 | 换关键词、放宽 `since/until`、或 `scope:"all"`；库为空时先 `memory_save` |
 | 原文显示 `trimmed` | 空间策略已回收原文，摘要仍在 |
 | 数字对不上 | 用 `memory_stats` 看 `capacity`/`capacityAtRecompute`/`alpha`/`g_avg`/`nextEvictCount`/`evictableEntries`/`protectedEntries`/`nextEvictCandidates`，对照 `log/maintenance.jsonl` 审计（每行含 `cutoff/eligible/planned`） |
