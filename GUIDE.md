@@ -14,6 +14,7 @@
 |---|---|
 | 想系统了解：四个工具、安装、配置、排错、依赖与测试环境 | [README.md](README.md) |
 | 当前项目状态与工作区约定 | [WORKSPACE.md](../../WORKSPACE.md) |
+| 运行版与工作副本是否一致、记录偏差清单 | [2026-12-09 运行版与记录核对](../../records/dsh-memory/evidence/2026-12-09-运行版与记录核对.txt) |
 | README 与源码、配置、运行目录的核对依据 | [2026-11-25 文档与代码核对](../../records/dsh-memory/evidence/2026-11-25-文档与代码核对.txt) |
 | 为什么改成单副本、项目内 git | [2026-11-05 git 迁移记录](../../records/dsh-memory/notes/2026-11-05-git-migration.md) |
 
