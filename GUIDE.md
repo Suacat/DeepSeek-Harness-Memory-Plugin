@@ -10,7 +10,7 @@
 
 ## 设计如此（不是问题）
 
-- **memory_open 返回已存储的 transcript，不是绝对原文**：memory_open 本身默认 `maxChars=8000`（最小 200、可调）；工具结果在 capture 时由 `summarize.js` 截断——只留头 400 字符，超过 800 字符时再加尾 400 字符并标省略；长工具输出从 memory_open 只能看到这两段，完整原文去 `journal\YYYY-MM-DD.md`。400/800 的 capture 预算是否偏小可单独评估。
+- **memory_open 返回已存储的 transcript，不是绝对原文**：memory_open 本身默认 `maxChars=8000`（最小 200、可调）；工具结果在 capture 时由 `summarize.js` 截断——只留头 400 字符，超过 800 字符时再加尾 400 字符并标省略；长工具输出从 memory_open 只能看到这两段。journal 是插件内部日记/归档，不是读取入口，不要用它补全文；当前没有完整工具输出的读取入口。400/800 的 capture 预算是否偏小可单独评估。
 - **memory_recall 的 limit 是两类合计**：episodes 先占名额，剩余给 memories，合计不超过 limit；不是两类各 limit 条。
 - **memory_save 首写不淘汰**：`g_avg` 为空时只写 g_avg/alpha 并返回 `n=0`，淘汰从第二次写入开始；这是容量策略初始化。
 

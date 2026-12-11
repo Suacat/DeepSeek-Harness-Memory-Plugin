@@ -371,7 +371,7 @@ cd projects\dsh-memory
 ```
 C:\Users\13456\.dsh\engram\
   engram.db           344 KB   全部结构化数据（episodes / memories / episode_memory / meta）
-  journal\2026-11-04.md 171 KB 总结前导出的带时间戳原文（人类可读）
+  journal\2026-11-04.md 171 KB 内部归档（总结前写入的带时间戳原文，供恢复/审计，不是读取接口）
   log\maintenance.jsonl 3.4 KB 每次 α 淘汰的审计
   log\plugin.log       3.7 KB 每次激活的配置与 resume 诊断
 ```
