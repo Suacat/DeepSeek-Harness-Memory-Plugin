@@ -1,6 +1,6 @@
 # dsh-memory
 
-> **状态：已安装；74 条测试全绿；浏览器配置页已验证**｜开始：2026-11-05 16:49:32｜最近核对：2026-12-09（只读核对代码 + 改提示词）
+> **状态：已安装；74 条测试全绿；浏览器配置页已验证**｜开始：2026-11-05 16:49:32｜最近核对：2026-12-12（核对文档与 package 状态）
 > 一句话：本地记忆库插件。把每轮对话切成 episode，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的目录。本轮未重测插件。
 
@@ -32,7 +32,7 @@
 $node = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
 $pnpm = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.cjs"
 cd projects\dsh-memory
-& $node $pnpm install --store-dir ..\..\scratch\pnpm-store   # 按需重建测试依赖；当前无 node_modules
+& $node $pnpm install --store-dir ..\..\scratch\pnpm-store   # 按需重建测试依赖；当前已有 node_modules 与 pnpm-lock.yaml
 & $node test\rank.test.mjs                                     # 单文件；9 个文件逐个跑
 ```
 
@@ -41,15 +41,15 @@ cd projects\dsh-memory
 ## 还差什么
 
 1. **保存后要重载才生效**：插件在激活时快照配置，`form.mutate` 只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。
-2. **工作副本 `package.json` 的 peer 未跟运行版**：运行时 `0.2.2-rc.5`、运行版 peer `>=0.2.2-rc.1`，工作副本仍 pin `0.2.1-rc.5`；要重跑测试或重装工作副本得先对齐（改它需要重建测试依赖，本轮未做）。
+2. **peer 对齐要跟 DSH 升级一起看**：运行时 `0.2.2-rc.5`，运行版与工作副本的 `dsh-tools` peer 已对齐为 `>=0.2.2-rc.1`；DSH 升级时两处一起看，避免新运行时超出 peer 范围。
 3. **副本不会自动同步**：本目录改动不影响运行版；需要更新运行版时，应显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。
 
 ## 已做
 
-- `package.json` 加 `peerDependencies`：本工作副本声明 `@deepseek-ai/dsh-tools` `0.2.1-rc.5`、`@deepseek-ai/schemastery` `3.18.5`。
+- `package.json` 加 `peerDependencies`：本工作副本声明 `@deepseek-ai/dsh-tools` `>=0.2.2-rc.1`、`@deepseek-ai/schemastery` `3.18.5`。
 - `src\tools.js` 四个工具改 `defineTool`：参数换 DSL（`required: true` 写在字段上），`output.schema` 用 `{ type: 'json' }`。
 - `src\schema.js` 新增 `Config`，13 个字段默认值直接引用 `src\config.js` 的 `DEFAULTS`；`index.js` 重新导出。
-- 本地测试声明 19 个 `devDependencies`（`dsh-tools` 的静态导入闭包）；当前目录没有 `pnpm-lock.yaml` 与 `node_modules`，需要测试时先重建依赖。
+- 本地测试声明 20 个 `devDependencies`（`dsh-tools` 的静态导入闭包）；当前目录已有 `pnpm-lock.yaml` 与 `node_modules`，可直接逐文件跑测试。
 - `client.js` 按内置插件写法实现：11 个运行期字段使用 `.volatile()`，页面经 `ctx.configForms.whileServed` 注册到 `plugins.item`；配置页已验证。
 - 9 个测试文件 74 条全绿；当前状态见 `WORKSPACE.md`，本轮未重测。
 

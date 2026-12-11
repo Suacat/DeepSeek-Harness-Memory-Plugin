@@ -260,7 +260,7 @@ profile 的 `node_modules\@local\dsh-memory` 是指向它的 junction。
   test/*.test.mjs       9 个测试文件、74 条用例
 ```
 
-本工作副本的 `package.json` 关键字段（依赖段与运行版的差异见 §3.5）：
+本工作副本的 `package.json` 关键字段（依赖段见 §3.5）：
 
 ```json
 {
@@ -351,9 +351,9 @@ plugin_manager { action: "set_plugin", target: "include:dsh-memory", enabled: tr
 ```
 
 - 插件以 `link:` 装进外部目录时，DSH 的 linked-root 解析只把 **`peerDependencies` 里列出的名字** 映射到运行时安装的那一份；写成 `dependencies` 会落一份物理副本，反而不走映射。现有核对依据见 [2026-11-25 文档与代码核对](../../records/dsh-memory/evidence/2026-11-25-文档与代码核对.txt)。
-- **版本规则**：peer 必须覆盖当前运行时（本机 `runtime.json` 为 `0.2.2-rc.5`）。运行版已把 `dsh-tools` 放宽为 `>=0.2.2-rc.1`；本工作副本目录里的 `package.json` 仍是旧的 `0.2.1-rc.5` 精确 pin（未改，改它需要重建测试依赖），只跑测试以外别把它当兼容范围。DSH 升级后两台（运行版、工作副本）一起看。
-- `devDependencies` 那 19 个包只为本地单测（本工作副本写的是旧版 0.2.1-rc.5，运行版写的是 `>=0.2.2-rc.1`；重建时按运行版对齐）：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
-- 当前工作副本没有 `node_modules` 与 `pnpm-lock.yaml`。需要重跑测试时，按需重建依赖：
+- **版本规则**：peer 必须覆盖当前运行时（本机 `runtime.json` 为 `0.2.2-rc.5`）。运行版与本工作副本的 `dsh-tools` peer 均为 `>=0.2.2-rc.1`；DSH 升级后两处（运行版、工作副本）一起看，避免新运行时超出 peer 范围。
+- `devDependencies` 那 20 个包只为本地单测（本工作副本与运行版均为 `>=0.2.2-rc.1`）：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
+- 当前工作副本已有 `node_modules` 与 `pnpm-lock.yaml`，可直接逐文件跑测试；需要重建依赖时：
 
 ```powershell
 $node = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
