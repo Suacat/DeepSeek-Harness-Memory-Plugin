@@ -47,6 +47,15 @@ cd projects\dsh-memory
 - `client.js` 按内置插件写法实现：11 个运行期字段使用 `.volatile()`，页面经 `ctx.configForms.whileServed` 注册到 `plugins.item`；配置页已验证。
 - 9 个测试文件 74 条全绿；当前状态见 `WORKSPACE.md`，本轮未重测。
 
+## 日志
+
+- 有没有：**没有独立日志文件**。插件只在少数关键路径走 `console`（`capture.js` 写入失败打 `[dsh-memory]` error、`evict.js` 淘汰 / 重建、`search.js` 重建索引），由宿主（DSH）的日志 / 控制台承载；输出是文本，**没有 `requestId` / `sessionId` 等 trace 字段**，也没有结构化级别。
+- 落盘位置 / 轮转：无（插件自身不落盘、不轮转）；实际去向以宿主日志为准。
+- 级别 / 关键字段：无结构化级别与字段，只有拼好的文本行。
+- 脱敏：插件自身不做脱敏；改 `console` 输出时不要把密钥、用户原文拼进去（记忆条目正文尤其不能打）。
+- 怎么查：在宿主日志 / 控制台里搜 `[dsh-memory]`；要按请求或会话串链路做不到（缺 trace 字段）。
+- 状态与理由（**已交付 / 冻结**）：本工作副本只是运行版镜像，项目已安装并稳定运行（74 条测试全绿、配置页已验证）。按 `misc/notes/logging-standard.md` 的「已交付 / 冻结」例外：**不改造**——加结构化日志要同时改运行版（`Documents\deepseek-harness-plugins\dsh-memory`）并重载插件，收益低于牵动现役插件的风险；**再开发时**按标准补（JSONL 落盘、requestId / 会话字段、级别、脱敏、轮转）。
+
 ## 怎么验
 
 ```powershell
