@@ -86,6 +86,7 @@ cd projects\dsh-memory
 - **recall 条数上限是 limit 本身**：episodes 先占名额，剩余名额才给 memories，合计不会再超过 `limit`；不要把它理解成「两类各 limit 条」。
 - **memory_open 取到的不是完整原文**：工具调用只留参数首行（≤60/200 字符）、工具结果只留首尾 400 字符（`summarize.js`），长 detail 也按 60/40 掐头去尾；需要全文时去 `journal\YYYY-MM-DD.md`。
 - **memory_save 首写不淘汰**：`g_avg` 为空时只写入 g_avg/alpha 就返回，`n=0`，淘汰从第二次写入才开始（README 表格写的「走写入门」指走这条路径，不指真的删）。
+- **子代理 memory_save 会写空 summary**：DSH 子代理工具清单仍暴露 memory_save；includeSubagents=false 时子代理会话不进记忆采集，调用后只落空 summary。工作区规则已禁止子代理调用（AGENTS「派活」/WORKSPACE 第 10 条），但工具层未剔除；用户 2026-12-11 决定「能跑就别动」接受残余，不删工具、不改插件、不清理历史 54 条；后续异常再开任务。
 
 ## 三个位置
 
