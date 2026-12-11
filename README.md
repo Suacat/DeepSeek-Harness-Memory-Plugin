@@ -1,5 +1,7 @@
 # dsh-memory · 了解这个项目
 
+> **⚠ 有偏移待复核（2026-12-12）**：本文件与当前代码/运行版可能存在偏移；下次修改本文件时，先整体核对 GUIDE/README/代码/运行版，再改内容。本次只做标记，未做分析。
+
 > 速览、当前状态与验收看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 >
 > 版本：1.0.0 · 当前状态：**已安装于 `desktop` profile**；74 条测试全绿，浏览器配置页已验证（以 [WORKSPACE.md](../../WORKSPACE.md) 项目索引为准）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。

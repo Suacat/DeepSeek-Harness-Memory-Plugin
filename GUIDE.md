@@ -1,5 +1,7 @@
 # dsh-memory
 
+> **⚠ 有偏移待复核（2026-12-12）**：本文件与当前代码/运行版可能存在偏移；下次修改本文件时，先整体核对 GUIDE/README/代码/运行版，再改内容。本次只做标记，未做分析。
+
 > **状态：已安装；74 条测试全绿；浏览器配置页已验证**｜开始：2026-11-05 16:49:32｜最近核对：2026-12-12（核对文档与 package 状态）
 > 一句话：本地记忆库插件。把每轮对话切成 episode，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的目录。本轮未重测插件。
