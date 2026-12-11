@@ -8,6 +8,12 @@
 
 源码已真实使用 `defineTool` 与 `Config`；9 个测试文件 74 条全绿；浏览器配置页已验证。当前状态以 [WORKSPACE.md](../../WORKSPACE.md) 的项目索引为准，本轮只同步文档，没有重新运行测试或验证配置页。
 
+## 设计如此（不是问题）
+
+- **memory_open 返回已存储的 transcript，不是绝对原文**：memory_open 本身默认 `maxChars=8000`（最小 200、可调）；工具结果在 capture 时由 `summarize.js` 截断——只留头 400 字符，超过 800 字符时再加尾 400 字符并标省略；长工具输出从 memory_open 只能看到这两段，完整原文去 `journal\YYYY-MM-DD.md`。400/800 的 capture 预算是否偏小可单独评估。
+- **memory_recall 的 limit 是两类合计**：episodes 先占名额，剩余给 memories，合计不超过 limit；不是两类各 limit 条。
+- **memory_save 首写不淘汰**：`g_avg` 为空时只写 g_avg/alpha 并返回 `n=0`，淘汰从第二次写入开始；这是容量策略初始化。
+
 ## 先看哪
 
 | 想知道 | 打开 |
@@ -82,11 +88,9 @@ cd projects\dsh-memory
 - **副本与运行版分离**：本目录改动不影响 `Documents\deepseek-harness-plugins\dsh-memory`，也不影响正在使用的记忆库。
 - **Config 默认值与 DEFAULTS 双源**：靠 `test/modules.test.mjs` 防漂移，改字段要两处一起看（schema 引用 DEFAULTS，数值只有一处）。
 - **工具行为有变化**：`defineTool` 会先校验参数（缺必填直接报 `INVALID_ARGS`），参数对象也不再封闭（没有 `additionalProperties: false`）；与早期纯对象注册方式的行为差异仍需在使用中注意。
-- **project 过滤会漏掉全局记忆**：`search.js` 只跳过 `project` 非空且不匹配的行，但调用方总会传当前目录名，所以 `project` 为 `null` 的全局记忆在默认 `scope: project` 下检索不到；要跨项目找用 `scope: 'all'`。
-- **recall 条数上限是 limit 本身**：episodes 先占名额，剩余名额才给 memories，合计不会再超过 `limit`；不要把它理解成「两类各 limit 条」。
-- **memory_open 取到的不是完整原文**：工具调用只留参数首行（≤60/200 字符）、工具结果只留首尾 400 字符（`summarize.js`），长 detail 也按 60/40 掐头去尾；需要全文时去 `journal\YYYY-MM-DD.md`。
-- **memory_save 首写不淘汰**：`g_avg` 为空时只写入 g_avg/alpha 就返回，`n=0`，淘汰从第二次写入才开始（README 表格写的「走写入门」指走这条路径，不指真的删）。
-- **子代理 memory_save 会写空 summary**：DSH 子代理工具清单仍暴露 memory_save；includeSubagents=false 时子代理会话不进记忆采集，调用后只落空 summary。工作区规则已禁止子代理调用（AGENTS「派活」/WORKSPACE 第 10 条），但工具层未剔除；用户 2026-12-11 决定「能跑就别动」接受残余，不删工具、不改插件、不清理历史 54 条；后续异常再开任务。
+- **project 过滤口径（待复核）**：`search.js` 的条件是 `project && row.project && row.project !== project`，`project=null` 的全局记忆会被保留；旧描述「会漏掉全局记忆」与代码不符，待复核后定稿，不再当已知 bug。
+- **子代理 memory_save 会写空 summary（真实问题，非设计）**：DSH 工具层仍暴露 memory_save；includeSubagents=false 时子代理会话不进采集，调用后落空 summary；工作区规则已禁止，但工具层未剔除；54 条历史未清理；后续异常再开任务。
+
 
 ## 三个位置
 
