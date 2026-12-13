@@ -2,7 +2,8 @@
 
 import { basename } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { defineNoteTool } from './note-tool.js'
+import { blockPath, clampBlock, readBlock } from './block.js'
+import { defineNoteTool, isSubagentSession, refuseSubagentWrite } from './note-tool.js'
 import { estimateTokens, withinBudget } from './rank.js'
 import { MEMORY_NOTE_SECTION, MEMORY_SECTION } from './prompt.js'
 
@@ -20,6 +21,100 @@ function requireAgent(exec) {
   const agent = exec?.agent
   if (!agent?.session) throw new Error('memory tools require a calling agent session')
   return agent
+}
+
+/**
+ * The memory block as a system section (requirement L, P1/P3).
+ *
+ * `text` is a callback and runs on **every** `assemble()` (the DSH cookbook's
+ * "update the text" section), so an edit made in any editor shows up on the
+ * next step without a reload or a cache to invalidate. An unreadable file reads
+ * as `''`: a broken block must never stop a request.
+ *
+ * The order slot has to come from `SECTION_ORDERS`; a made-up name resolves to
+ * `undefined` and `section()` then throws (see docs/IMPLEMENTATION.md §XIII.1).
+ *
+ * @param {object} ctx - plugin context carrying `systemPrompt`.
+ * @param {object} config - resolved plugin config.
+ */
+function registerBlockSection(ctx, config) {
+  ctx.systemPrompt.section({
+    name: 'tool:memory-block',
+    order: ctx.systemPrompt.getSectionOrder('TOOL_REPORT'),
+    text: () => {
+      const file = blockPath(config.dataDir, config.memoryBlockPath)
+      return clampBlock(readBlock(file), config.memoryBlockMaxChars).text
+    },
+    interpolate: false,
+    replacement: '记忆区内容已更新，以下为最新内容。',
+    retirement: '记忆区不再生效。',
+  })
+}
+
+/**
+ * Tell subagents that the block is read-only for them (notices only).
+ *
+ * Exported so `index.js` registers it on the **real** plugin context: the two
+ * `agent/created` listeners belong to the plugin, not to the tool registry, and
+ * a context assembled for tests may not carry `on()`.
+ *
+ * @param {object} ctx - plugin context (must have `on`).
+ * @param {object} logger - structured logger; a skipped guard must leave a trail.
+ */
+export function registerSubagentNotices(ctx, logger) {
+  ctx.on('agent/created', ({ agent }) => {
+    if (!isSubagentSession(agent?.session)) return
+    const scoped = agent?.ctx?.systemPrompt
+    if (typeof scoped?.section !== 'function') return
+    try {
+      scoped.section({
+        name: 'tool:memory-note-subagent',
+        order: scoped.getSectionOrder('TOOL_REPORT'),
+        text: '记忆区是只读的：子代理不能 write / append。要记的内容写进给主代理的答复里，由主代理写入记忆区。',
+        interpolate: false,
+        replacement: '子代理的记忆区权限说明已更新。',
+        retirement: '子代理的记忆区权限说明不再适用。',
+      })
+    } catch (error) {
+      logger.warn('SUBAGENT_NOTICE_SKIPPED', { step: 'agent/created', error, sessionId: agent?.session?.id })
+    }
+  })
+  ctx.on('agent/created', ({ agent }) => {
+    if (!isSubagentSession(agent?.session)) return
+    const base = agent?.ctx?.tools
+    const guard = typeof base?.guard === 'function' ? base : null
+    if (!guard) {
+      logger.warn('SUBAGENT_RESTRICT_SKIPPED', {
+        step: 'agent/created',
+        error: new Error('agent.ctx.tools.guard is unavailable'),
+        sessionId: agent?.session?.id,
+        data: { fallback: 'in-tool early return only' },
+      })
+      return
+    }
+    try {
+      const release = guard.guard((execution) => {
+        if (execution?.name !== 'memory_note') return
+        const action = execution?.arguments?.action
+        const refused = refuseSubagentWrite(action, execution, null)
+        if (!refused) return
+        return { reason: refused.message, info: { code: refused.code } }
+      })
+      if (typeof release === 'function') agent.ctx.effect?.(() => release)
+      logger.info('subagent_tools_restricted', {
+        message: '子代理的 memory_note 已锁定为只读',
+        sessionId: agent?.session?.id,
+        data: { layer: 'guard', tool: 'memory_note', actions: ['write', 'append'] },
+      })
+    } catch (error) {
+      logger.warn('SUBAGENT_RESTRICT_SKIPPED', {
+        step: 'agent/created',
+        error,
+        sessionId: agent?.session?.id,
+        data: { fallback: 'in-tool early return only' },
+      })
+    }
+  })
 }
 
 export function registerTools({ ctx, store, search, writer, capture, config, logger = null }) {
@@ -46,6 +141,14 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
   })
 
   ctx.tools.register(defineNoteTool({ config }))
+
+  // D1: inject the block itself. The section above only explains how to use the
+  // tool; without this the person's memory block never reaches the model.
+  registerBlockSection(ctx, config)
+
+  // Layer one of the subagent rule lives in index.js (`registerSubagentNotices`),
+  // because it listens on `agent/created` rather than on the tool registry. The
+  // handler keeps its own early return as layer two (note-tool.js).
 
   ctx.tools.register(defineTool({
     name: 'memory_save',

@@ -21,10 +21,6 @@ export const Config = Schema.object({
     .default(DEFAULTS.evictGraceDays)
     .description('Days a recent entry stays out of eviction candidates.')
     .volatile(),
-  pressureRatio: Schema.number()
-    .default(DEFAULTS.pressureRatio)
-    .description('Context pressure ratio that triggers compaction.')
-    .volatile(),
   embedDims: Schema.number()
     .default(DEFAULTS.embedDims)
     .description('Embedding dimensions; changing it re-encodes stored vectors.')

@@ -7,22 +7,27 @@ import { Store } from '../src/db.js'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Search } from '../src/search.js'
 import { Writer } from '../src/evict.js'
-import { registerTools } from '../src/tools.js'
+import { registerSubagentNotices, registerTools } from '../src/tools.js'
 import { resolveConfig } from '../src/config.js'
+import { blockPath, writeBlock } from '../src/block.js'
 
 const DAY = 86400000
 
-function world({ evictGraceDays = 7 } = {}) {
+function world({ evictGraceDays = 7, memoryBlockMaxChars } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dshmem-tools-'))
-  const config = resolveConfig({ evictGraceDays })
+  const config = resolveConfig({ evictGraceDays, dataDir: dir, ...(memoryBlockMaxChars === undefined ? {} : { memoryBlockMaxChars }) })
   const store = new Store(join(dir, 'engram.db'))
   const search = new Search(store, { dims: config.embedDims })
   search.rebuild()
   const writer = new Writer({ store, index: search, config, auditPath: join(dir, 'log', 'm.jsonl') })
   const tools = new Map()
   const sections = []
+  const agentListeners = []
   const ctx = {
     tools: { register: (def) => tools.set(def.name, def) },
+    on: (event, handler) => {
+      if (event === 'agent/created') agentListeners.push(handler)
+    },
     systemPrompt: {
       section: (spec) => {
         sections.push(spec)
@@ -39,6 +44,7 @@ function world({ evictGraceDays = 7 } = {}) {
     store,
     tools,
     sections,
+    agentListeners,
     close() {
       store.close()
       rmSync(dir, { recursive: true, force: true })
@@ -131,7 +137,7 @@ test('memory_save rejects a missing required action before executing', async () 
 test('both sections set the four required registration fields', () => {
   const w = world()
   try {
-    assert.equal(w.sections.length, 2)
+    assert.equal(w.sections.length, 3, 'tool:memory, tool:memory-note, tool:memory-block')
     for (const spec of w.sections) {
       assert.ok(spec.name, 'a stable namespaced name')
       assert.equal(Number.isFinite(spec.order), true, `${spec.name} needs a finite order`)
@@ -180,6 +186,104 @@ test('the memory_save schema declares an optional conclusion string', () => {
     assert.equal(prop.description.length > 40, true, 'the description must explain when to write it')
     assert.equal(prop.description.includes('200'), true, 'and how long it may be')
     assert.equal(tool.parameters.required.includes('conclusion'), false, 'it is optional')
+  } finally {
+    w.close()
+  }
+})
+
+// --- D1: the block itself is a system section ------------------------------
+
+test('the memory block is injected as its own system section', () => {
+  const w = world()
+  try {
+    const spec = w.sections.find((s) => s.name === 'tool:memory-block')
+    assert.ok(spec, 'a tool:memory-block section must be registered')
+    assert.equal(Number.isFinite(spec.order), true)
+    assert.equal(spec.interpolate, false)
+    assert.equal(typeof spec.text, 'function', 'text must be a callback so it is read per step')
+  } finally {
+    w.close()
+  }
+})
+
+test('the block section reads the file on every call and handles a missing file', () => {
+  const w = world()
+  try {
+    const spec = w.sections.find((s) => s.name === 'tool:memory-block')
+    assert.equal(spec.text(), '', 'a missing block reads as empty, not as an error')
+    writeBlock(blockPath(w.dir, ''), '第一版内容')
+    assert.equal(spec.text(), '第一版内容')
+    writeBlock(blockPath(w.dir, ''), '第二版内容')
+    assert.equal(spec.text(), '第二版内容', 'no cache: the next call sees the new file')
+  } finally {
+    w.close()
+  }
+})
+
+// --- 子代理：能读，不能写 ---------------------------------------------------
+
+function listeners() {
+  const out = []
+  const ctx = { on: (event, handler) => { if (event === 'agent/created') out.push(handler) } }
+  registerSubagentNotices(ctx, { info() {}, warn() {} })
+  return out
+}
+
+function subagentAgent() {
+  const guards = []
+  const agent = {
+    session: { id: 'sub1', header: { origin: 'subagent' } },
+    ctx: {
+      tools: { guard: (fn) => { guards.push(fn); return () => {} } },
+      systemPrompt: {
+        section: () => () => {},
+        getSectionOrder: (name) => SystemPrompt.prototype.getSectionOrder.call(null, name),
+      },
+      effect: () => {},
+    },
+  }
+  return { agent, guards }
+}
+
+test('creating a subagent installs one memory_note guard on its own scope', () => {
+  const w = world()
+  try {
+    const { agent, guards } = subagentAgent()
+    for (const listener of listeners()) listener({ agent })
+    assert.equal(guards.length, 1, 'exactly one guard per subagent')
+  } finally {
+    w.close()
+  }
+})
+
+test('the guard refuses write and append, and leaves read and other tools alone', () => {
+  const w = world()
+  try {
+    const { agent, guards } = subagentAgent()
+    for (const listener of listeners()) listener({ agent })
+    const deny = guards[0]
+    const call = (argumentsArg) => ({ name: 'memory_note', arguments: argumentsArg, agent })
+    const write = deny(call({ action: 'write', text: 'x' }))
+    const append = deny(call({ action: 'append', text: 'x' }))
+    assert.equal(write.info.code, 'READ_ONLY_SESSION')
+    assert.equal(append.info.code, 'READ_ONLY_SESSION')
+    assert.equal(deny(call({ action: 'read' })), undefined)
+    assert.equal(deny({ name: 'memory_save', arguments: {}, agent }), undefined, 'other tools are untouched')
+  } finally {
+    w.close()
+  }
+})
+
+test('a main-session agent is never guarded or messaged', () => {
+  const w = world()
+  try {
+    const guards = []
+    const agent = {
+      session: { id: 'main', header: {} },
+      ctx: { tools: { guard: (fn) => { guards.push(fn); return () => {} } } },
+    }
+    for (const listener of listeners()) listener({ agent })
+    assert.equal(guards.length, 0)
   } finally {
     w.close()
   }

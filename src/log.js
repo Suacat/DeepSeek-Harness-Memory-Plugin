@@ -96,6 +96,13 @@ export const ERROR_CODES = {
     impact: '该 episode 的 conclusion 保持原值（可能是 NULL）；成员 memory 已正常写入，检索不受影响',
     action: '偶发可忽略，下次成员变更会重试；持续出现请查 episodes 表是否可写',
   },
+  SUBAGENT_NOTICE_SKIPPED: {
+    event: 'subagent_notice',
+    level: 'warn',
+    message: '子代理的记忆区权限说明没挂上',
+    impact: '子代理仍受只读守卫约束，但系统提示里少一句「记忆区只读」的说明',
+    action: '确认 agent.ctx.systemPrompt.section 可用；持续出现请记录 DSH 版本后反馈',
+  },
   SUBAGENT_RESTRICT_SKIPPED: {
     event: 'subagent_restrict',
     level: 'warn',

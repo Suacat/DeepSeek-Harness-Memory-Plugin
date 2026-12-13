@@ -3,8 +3,11 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { blockPath, readBlock, writeBlock } from '../src/block.js'
 import { defineNoteTool, isSubagentSession, noteAction } from '../src/note-tool.js'
+import { registerTools } from '../src/tools.js'
 
 function world(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dshmem-note-'))
@@ -26,6 +29,35 @@ function world(overrides = {}) {
 
 const asMain = () => ({ agent: { session: { id: 's1', header: { cwd: '/p' } } } })
 const asSubagent = () => ({ agent: { session: { id: 's2', header: { cwd: '/p', origin: 'subagent' } } } })
+
+/**
+ * A `world()` whose config is wired into the **real** `SystemPrompt` service.
+ *
+ * No stub in the path: `registerTools` registers the sections the way
+ * `index.js` does in production, and `assemble()` runs the shipped
+ * implementation (including sorting and the callback evaluation), so this is
+ * the only place a test sees what the model actually receives.
+ *
+ * @returns {object} the `world()` fields plus `prompt`; `close()` disposes too.
+ */
+function realService(overrides = {}) {
+  const w = world(overrides)
+  const root = new Context()
+  const prompt = new SystemPrompt(root, {})
+  const ctx = { systemPrompt: prompt, tools: { register() {} }, on() {} }
+  const config = { ...w.config, dataDir: w.dir }
+  registerTools({ ctx, store: {}, search: {}, writer: {}, capture: { resumeLog: [] }, config })
+  const close = w.close
+  return {
+    ...w,
+    prompt,
+    close() {
+      // The real service registers one effect per section; drop them all.
+      root.fiber?.dispose?.()
+      close()
+    },
+  }
+}
 
 // --- read -----------------------------------------------------------------
 
@@ -332,6 +364,59 @@ test('a write through the tool is visible to the very next read', () => {
     assert.equal(readBlock(w.file), '来自工具')
     noteAction({ action: 'append', text: '追加' }, asMain(), w.config)
     assert.equal(readBlock(w.file), '来自工具\n\n追加')
+  } finally {
+    w.close()
+  }
+})
+
+// --- P1/P3: the real service puts the file into the system prompt ----------
+//
+// The two tests above only prove the section *callback* re-reads the file.
+// They would still pass if the section were never assembled, or if the real
+// SystemPrompt did not call `text` per step. This one goes through the
+// shipped service end to end: it is the project's only proof that someone
+// editing <dataDir>/memory.md sees the change in the next request's prompt.
+
+test('the real system prompt carries the block and picks up an outside edit', async () => {
+  const w = realService()
+  try {
+    const blockOf = async () => {
+      const { sections } = await w.prompt.assemble({})
+      const section = sections.find((s) => s.name === 'tool:memory-block')
+      assert.ok(section, 'the assembled prompt must contain a tool:memory-block section')
+      return section.text
+    }
+
+    // The file lives where the docs say it does.
+    assert.equal(w.file, join(w.dir, 'memory.md'), 'default path is <dataDir>/memory.md')
+    assert.equal(await blockOf(), '', 'a fresh install contributes no block text')
+
+    writeBlock(w.file, '回答用中文。')
+    const first = await blockOf()
+    assert.ok(first.includes('回答用中文。'), 'the block written to disk is in the system prompt')
+
+    // An editor outside the plugin changes the file; no reload, no cache.
+    writeFileSync(w.file, '回答用日文。', 'utf8')
+    const second = await blockOf()
+    assert.ok(second.includes('回答用日文。'), 'the next assemble sees the outside edit')
+    assert.ok(!second.includes('回答用中文。'), 'the previous text is gone, not appended')
+
+    // Editing is one-way from the model's seat: clearing the file clears the text.
+    rmSync(w.file)
+    assert.equal(await blockOf(), '', 'a deleted block stops contributing text')
+  } finally {
+    w.close()
+  }
+})
+test('the clamp is applied inside assemble, and the file keeps its full text', async () => {
+  const w = realService({ memoryBlockMaxChars: 40 })
+  try {
+    writeBlock(w.file, 'z'.repeat(400))
+    const { sections } = await w.prompt.assemble({})
+    const text = sections.find((s) => s.name === 'tool:memory-block').text
+    assert.ok(text.includes('记忆区已按上限截断'), 'the model sees the truncation notice')
+    assert.ok(Array.from(text).length <= 40, 'the ceiling is counted in code points')
+    assert.equal(readBlock(w.file), 'z'.repeat(400), 'clamping never rewrites the file')
   } finally {
     w.close()
   }

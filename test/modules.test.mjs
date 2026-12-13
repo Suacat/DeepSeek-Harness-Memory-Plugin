@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { Capture } from '../src/capture.js'
 import { Journal } from '../src/journal.js'
 import { registerTools } from '../src/tools.js'
@@ -21,9 +22,8 @@ test('config resolution applies defaults and clamps bad values', () => {
   assert.equal(config.journalMaxBytes, 1024 * 1024)
   assert.equal(config.embedDims, 384)
 
-  const clamped = resolveConfig({ capacityBytes: 10, pressureRatio: 5, embedDims: 1, detailMaxChars: 1 })
+  const clamped = resolveConfig({ capacityBytes: 10, embedDims: 1, detailMaxChars: 1 })
   assert.equal(clamped.capacityBytes, 1024)
-  assert.equal(clamped.pressureRatio, 1)
   assert.equal(clamped.embedDims, 32)
   assert.equal(clamped.detailMaxChars, 1000)
 
@@ -53,6 +53,32 @@ test('runtime-tunable Config fields are volatile and activation fields are not',
   assert.equal(typeof fromSchema.enabled, 'boolean')
   assert.equal(typeof fromSchema.dataDir, 'string')
   assert.deepEqual(resolveConfig(Config({})), resolveConfig({}))
+})
+
+// --- A3: `pressureRatio` is retired ------------------------------------------
+
+test('A3: pressureRatio is gone from DEFAULTS, Config and resolved config', () => {
+  assert.equal('pressureRatio' in DEFAULTS, false, 'DEFAULTS must not carry the retired key')
+  assert.equal('pressureRatio' in Config({}), false, 'Config must not carry the retired key')
+  assert.equal('pressureRatio' in resolveConfig({}), false, 'the resolved config must not carry it')
+})
+
+test('A3: an old config that still holds pressureRatio is silently ignored', () => {
+  const resolved = resolveConfig({ pressureRatio: 0.5, capacityBytes: 2048 })
+  assert.equal('pressureRatio' in resolved, false, 'the key is dropped, not clamped or forwarded')
+  assert.equal(resolved.capacityBytes, 2048, 'the neighbouring keys still resolve')
+  // A live settings reference (volatile field shape) is ignored the same way.
+  const live = resolveConfig({ pressureRatio: { get: () => 0.9 } })
+  assert.equal('pressureRatio' in live, false)
+  assert.deepEqual(Object.keys(resolveConfig({ pressureRatio: 0.5 })).sort(), Object.keys(resolveConfig({})).sort())
+})
+
+test('A3: the plugin config page no longer offers pressureRatio', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.equal(source.includes('pressureRatio'), false, 'client.js FIELDS and both dictionaries must be clean')
+  // The page still renders the remaining volatile fields.
+  assert.ok(source.includes("key: 'capacityBytes'"), 'the field list survives')
+  assert.ok(source.includes("key: 'recencyBoost'"), 'the field list survives')
 })
 
 test('default data dir lives under DSH_HOME', () => {

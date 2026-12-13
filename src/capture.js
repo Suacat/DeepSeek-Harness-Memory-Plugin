@@ -35,13 +35,12 @@ export class Capture {
    *   plain class with no `ctx`, and a module-level singleton would be shared
    *   state with no owner (see docs/IMPLEMENTATION.md §VIII).
    */
-  constructor({ store, writer, search, journal, config, pressureOf, logger = null }) {
+  constructor({ store, writer, search, journal, config, logger = null }) {
     this.store = store
     this.writer = writer
     this.search = search
     this.journal = journal
     this.config = config
-    this.pressureOf = pressureOf
     this.logger = logger
     this.sessions = new Map()
   }
@@ -145,22 +144,19 @@ export class Capture {
 
     if (event.type !== 'turn/end') return
 
+    // The only episode source is `memory_save` (`explicit_save`). The
+    // `max_tokens` / `context_pressure` auto-triggers were removed (A3): they
+    // ran after `finalize()` cleared the buffer and only looked at memories no
+    // episode covered yet, so the turn written a line earlier was never a
+    // candidate — they could not produce an episode in practice.
     this.finalize(session, state, false)
-    const kind = event.data?.reason?.kind
-    if (kind === 'max-tokens') {
-      this.closeEpisode(session, state, 'max_tokens', '达到输出上限')
-    } else {
-      const pressure = this.pressureOf?.(session)
-      if (pressure && pressure.ratio >= this.config.pressureRatio) {
-        this.closeEpisode(session, state, 'context_pressure', `上下文占用 ${(pressure.ratio * 100).toFixed(0)}%`)
-      }
-    }
   }
 
   /**
    * Session removed: flush the last turn so a half-finished turn is not lost.
    * Only the per-turn `memories` row is written here — no episode is created,
-   * because `idle_1h` / `session_end` auto-summaries are gone (requirement C1/C7).
+   * because `idle_1h` / `session_end` auto-summaries are gone (requirement
+   * C1/C7) and `explicit_save` is now the only episode source (A3).
    */
   dispose(session) {
     const state = this.sessions.get(session.id)
@@ -342,27 +338,8 @@ export class Capture {
 
   // ------------------------------------------------------------- episode
 
-  /** Summarize every memory of this session that no episode covers yet. */
-  closeEpisode(session, state, trigger, note) {
-    const rows = this.store.unlinkedMemories(session.id)
-    if (rows.length === 0) return null
-
-    const tsStart = rows[0].tsStart
-    const tsEnd = rows[rows.length - 1].tsEnd
-    this.writeJournal(trigger, session, state, tsStart, tsEnd, rows, [])
-
-    return this.createEpisode({
-      sessionId: session.id,
-      project: state.project,
-      cwd: state.cwd,
-      trigger,
-      note,
-      tsStart,
-      tsEnd,
-      merged: mergeEpisode(rows),
-      rows,
-    })
-  }
+  // `closeEpisode()` was deleted with the A3 auto-triggers: `saveExplicit()` is
+  // the only remaining episode source and journals / merges itself.
 
   /** Explicit `memory_save`: journal the pending turns plus the live buffer. */
   saveExplicit(session, payload) {

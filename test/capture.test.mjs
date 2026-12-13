@@ -18,7 +18,7 @@ function world(overrides = {}) {
   search.rebuild()
   const writer = new Writer({ store, index: search, config, auditPath: join(dir, 'log', 'm.jsonl') })
   const journal = new Journal({ dir: join(dir, 'journal'), maxBytes: 1 << 20 })
-  const capture = new Capture({ store, writer, search, journal, config, pressureOf: () => null })
+  const capture = new Capture({ store, writer, search, journal, config })
   return {
     dir,
     config,
@@ -28,7 +28,7 @@ function world(overrides = {}) {
     journal,
     capture,
     newCapture() {
-      return new Capture({ store, writer, search, journal, config, pressureOf: () => null })
+      return new Capture({ store, writer, search, journal, config })
     },
     close() {
       capture.disposeAll()
@@ -250,22 +250,85 @@ test('activation does not sweep idle sessions into episodes', () => {
   }
 })
 
-test('closing an episode journals the transcripts before writing the summary', () => {
+// --- A3: explicit_save is the only episode source --------------------------
+
+test('a turn that ends on max-tokens stores one memory and no episode', () => {
+  const w = world()
+  try {
+    const s = session()
+    for (const event of turn(1, Date.now() - 5000, { reason: { kind: 'max-tokens' } })) w.capture.observe(s, event)
+
+    assert.equal(w.store.counts().memories, 1, 'the turn is still persisted (A3: only the trigger goes)')
+    assert.equal(w.store.allMemories()[0].outcome, 'failure', 'max-tokens still reads as a failure outcome')
+    assert.equal(w.store.counts().episodes, 0, 'a max_tokens episode is no longer built')
+    assert.ok(
+      w.store.allEpisodes().every((row) => row.trigger !== 'max_tokens'),
+      'max_tokens is never a trigger',
+    )
+
+    // A second max-tokens turn changes nothing about episodes.
+    for (const event of turn(2, Date.now(), { reason: { kind: 'max-tokens' } })) w.capture.observe(s, event)
+    assert.equal(w.store.counts().memories, 2)
+    assert.equal(w.store.counts().episodes, 0)
+  } finally {
+    w.close()
+  }
+})
+
+test('context pressure never builds an episode, whatever the meter reports', () => {
+  const w = world()
+  try {
+    assert.equal('pressureOf' in w.capture, false, 'the constructor no longer takes a pressure probe')
+
+    const s = session()
+    // Even with a probe that would have tripped every old threshold, turn/end
+    // never builds an episode.
+    w.capture.pressureOf = () => ({ ratio: 0.99, tokens: 126720 })
+    for (const event of turn(1, Date.now() - 5000)) w.capture.observe(s, event)
+
+    assert.equal(w.store.counts().memories, 1)
+    assert.equal(w.store.counts().episodes, 0, 'no context_pressure episode')
+    assert.ok(
+      w.store.allEpisodes().every((row) => row.trigger !== 'context_pressure'),
+      'context_pressure is never a trigger',
+    )
+  } finally {
+    w.close()
+  }
+})
+
+test('closeEpisode is gone from Capture', () => {
+  const w = world()
+  try {
+    assert.equal(typeof w.capture.closeEpisode, 'undefined', 'A3: the last auto-trigger caller took it with them')
+  } finally {
+    w.close()
+  }
+})
+
+test('explicit_save journals the transcripts before writing the summary', () => {
   const w = world()
   try {
     const s = session()
     for (const event of turn(1, Date.now() - 9000000)) w.capture.observe(s, event)
-    const state = w.capture.stateOf('s1')
-    const episode = w.capture.closeEpisode(s, state, 'context_pressure', '上下文占用 85%')
+    const { episode } = w.capture.saveExplicit(s, {
+      title: '显式保存',
+      action: '显式保存',
+      flow: [],
+      outcome: 'success',
+      outcomeNote: '',
+      tags: [],
+      summary: '显式保存',
+    })
 
     assert.ok(episode)
-    assert.equal(episode.trigger, 'context_pressure')
+    assert.equal(episode.trigger, 'explicit_save')
     assert.equal(w.store.episodeMemoryIds(episode.id).length, 1)
 
     const files = readdirSync(join(w.dir, 'journal'))
     assert.equal(files.length, 1)
     const text = readFileSync(join(w.dir, 'journal', files[0]), 'utf8')
-    assert.ok(text.includes('trigger=context_pressure'))
+    assert.ok(text.includes('trigger=explicit_save'))
     assert.ok(text.includes('工具 pwsh'))
   } finally {
     w.close()
@@ -276,8 +339,11 @@ test('a session with no pending memories creates no episode', () => {
   const w = world()
   try {
     const s = session()
-    const state = w.capture.state(s)
-    assert.equal(w.capture.closeEpisode(s, state, 'context_pressure', 'x'), null)
+    const { episode, reason } = w.capture.saveExplicit(s, {
+      title: '空', action: '空', flow: [], outcome: 'success', outcomeNote: '', tags: [], summary: '空',
+    })
+    assert.equal(episode, null)
+    assert.equal(reason, 'NO_CONTEXT')
     assert.equal(w.store.counts().episodes, 0)
   } finally {
     w.close()

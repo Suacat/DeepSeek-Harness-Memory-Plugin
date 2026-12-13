@@ -23,7 +23,7 @@ function world({ includeSubagents = false } = {}) {
   search.rebuild()
   const writer = new Writer({ store, index: search, config, auditPath: join(dir, 'log', 'm.jsonl'), logger })
   const journal = new Journal({ dir: join(dir, 'journal'), maxBytes: 1 << 20 })
-  const capture = new Capture({ store, writer, search, journal, config, pressureOf: () => null, logger })
+  const capture = new Capture({ store, writer, search, journal, config, logger })
   const tools = new Map()
   registerTools({
     ctx: {
@@ -193,12 +193,21 @@ test('a live turn with no persisted rows yet still creates an episode', () => {
   }
 })
 
-test('closeEpisode with no unlinked memories returns null without writing a row', () => {
+// A3: `closeEpisode()` went away with its last caller (the two auto-triggers).
+// The guard it carried — "nothing to summarise, create nothing" — now lives in
+// `saveExplicit()` only, and is covered above by the NO_CONTEXT case. This
+// keeps the "no dangling / empty episode" rule (C3) guarded against a revert.
+test('no episode source can write a row for a session with nothing to summarise', () => {
   const w = world()
   try {
     const s = session()
-    const state = w.capture.state(s)
-    assert.equal(w.capture.closeEpisode(s, state, 'context_pressure', 'x'), null)
+    w.capture.state(s)
+    assert.equal(typeof w.capture.closeEpisode, 'undefined', 'closeEpisode is gone (A3)')
+    assert.equal(w.store.counts().episodes, 0)
+    assert.equal(w.store.allEpisodes().length, 0)
+    const result = w.capture.saveExplicit(s, { title: 'x', action: 'x', flow: [], outcome: 'success', outcomeNote: '', tags: [], summary: 'x' })
+    assert.equal(result.episode, null)
+    assert.equal(result.reason, 'NO_CONTEXT')
     assert.equal(w.store.counts().episodes, 0)
   } finally {
     w.close()

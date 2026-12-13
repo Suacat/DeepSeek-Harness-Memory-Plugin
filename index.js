@@ -9,7 +9,7 @@ import { Writer } from './src/evict.js'
 import { Journal } from './src/journal.js'
 import { createLogger } from './src/log.js'
 import { Search } from './src/search.js'
-import { registerTools } from './src/tools.js'
+import { registerSubagentNotices, registerTools } from './src/tools.js'
 
 export const name = 'dsh-memory'
 
@@ -96,21 +96,7 @@ export function apply(ctx, rawConfig) {
     logger,
   })
 
-  const pressureOf = (session) => {
-    try {
-      const meter = ctx.get('tokenMeter')
-      if (!meter) return null
-      const contextWindow = session.requestContext?.()?.contextWindow
-      if (!contextWindow) return null
-      const total = meter.measure(session)?.totalTokens ?? 0
-      if (!total) return null
-      return { ratio: total / contextWindow, tokens: total }
-    } catch {
-      return null
-    }
-  }
-
-  const capture = new Capture({ store, writer, search, journal, config, pressureOf, logger })
+  const capture = new Capture({ store, writer, search, journal, config, logger })
 
   // This plugin ships its own configuration page, so the Host must not
   // synthesize a settings form for it.
@@ -194,6 +180,11 @@ export function apply(ctx, rawConfig) {
   })
 
   registerTools({ ctx, store, search, writer, capture, config: { ...config, dataDir }, logger })
+
+  // Layer one of the subagent rule for `memory_note`: the block is read-only for
+  // subagents. The registry guard refuses `write` / `append`; the tool handler
+  // keeps its own early return as layer two (src/note-tool.js).
+  registerSubagentNotices(ctx, logger)
 
   const counts = store.counts()
   logger.info('plugin_ready', {

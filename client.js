@@ -20,7 +20,6 @@ window.__ModuleLoader__.load({
     const FIELDS = [
       { key: 'capacityBytes', kind: 'number' },
       { key: 'evictGraceDays', kind: 'number' },
-      { key: 'pressureRatio', kind: 'number' },
       { key: 'embedDims', kind: 'number' },
       { key: 'recallLimit', kind: 'number' },
       { key: 'recallTokenBudget', kind: 'number' },
@@ -50,7 +49,6 @@ window.__ModuleLoader__.load({
       overridden: 'overridden',
       capacityBytes: 'Storage budget (bytes)',
       evictGraceDays: 'Eviction grace (days)',
-      pressureRatio: 'Pressure ratio',
       embedDims: 'Embedding dimensions',
       recallLimit: 'Recall limit',
       recallTokenBudget: 'Recall token budget',
@@ -79,7 +77,6 @@ window.__ModuleLoader__.load({
       overridden: '已覆盖',
       capacityBytes: '存储预算（字节）',
       evictGraceDays: '淘汰保护期（天）',
-      pressureRatio: '上下文压力比',
       embedDims: '向量维度',
       recallLimit: '召回条数',
       recallTokenBudget: '召回 token 预算',

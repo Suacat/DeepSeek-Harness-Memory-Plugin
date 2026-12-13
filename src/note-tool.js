@@ -1,11 +1,18 @@
 /**
  * The `memory_note` tool: read and write the memory block (requirement L).
  *
- * Subagents may read the block but not change it. That is enforced **inside**
- * this tool rather than with `tools.restrict({ deny: ['memory_note'] })` the
- * way `memory_save` is hidden from subagents: `restrict` works per tool name,
- * so denying `memory_note` would also remove `read`. The requirement is "read
- * but not write", which is an action-level rule and belongs in the handler.
+ * Subagents may read the block but must not change it, and the tool stays
+ * visible to them. `tools.restrict({ deny: ['memory_note'] })` cannot express
+ * that: it masks by tool **name**, so denying `memory_note` would also remove
+ * `read` (which is how `memory_save` is hidden). "Read but not write" is an
+ * action-level rule, so it needs an action-level gate:
+ *
+ *   1. `tools.js` registers an `agent.ctx.tools.guard()` that refuses
+ *      `write` / `append` for subagent sessions before the handler runs;
+ *   2. `refuseSubagentWrite()` below refuses the same calls inside the tool, so
+ *      a Host without `guard()` still cannot be written through.
+ *
+ * Both answer `READ_ONLY_SESSION`; `read` is allowed by both.
  */
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { blockLength, blockPath, clampBlock, readBlock, writeBlock } from './block.js'
@@ -18,6 +25,35 @@ const OUTPUT = {
 /** Is this session a subagent (read-only for the block)? */
 export function isSubagentSession(session) {
   return session?.header?.origin === 'subagent'
+}
+
+/**
+ * Layer two of the subagent rule: the tool itself refuses anything but `read`.
+ *
+ * Layer one is `agent.ctx.tools.guard()` in `tools.js`: it turns `memory_note`
+ * into read-only for subagents, so `write` / `append` are rejected by the
+ * registry before this handler ever runs. This function is the fallback for a
+ * Host that does not provide `guard()`; both layers answer the same way, so
+ * the model sees `READ_ONLY_SESSION` either way.
+ *
+ * @param {string} action - the requested action.
+ * @param {object} exec - the tool execution context.
+ * @param {string} file - resolved block path, echoed back to the caller.
+ * @returns {object|null} the refusal, or `null` when the call may proceed.
+ */
+export function refuseSubagentWrite(action, exec, file) {
+  // Callers pass either the tool execution (handler) or a bare `ToolExecution`
+  // (guard); both carry the calling agent, never the session's own header.
+  const session = exec?.agent?.session ?? exec?.session
+  if (action === 'read' || !isSubagentSession(session)) return null
+  return {
+    ok: false,
+    code: 'READ_ONLY_SESSION',
+    message: '子代理只能读记忆区，不能写入。',
+    nextStep: '请把要记的内容放进给你的答复里，由主代理写。',
+    actionName: action,
+    file,
+  }
 }
 
 /**
@@ -106,23 +142,17 @@ export function noteAction(args, exec, config) {
     }
   }
 
+  // Identity before file resolution: a subagent must be told it cannot write
+  // even on a host whose data directory is misconfigured, otherwise the error it
+  // sees says `NO_BOT_DIR` and hides the real rule.
+  const identityRefusal = refuseSubagentWrite(action, exec, null)
+  if (identityRefusal) return identityRefusal
+
   const resolved = resolveFile(config)
   if (resolved.error) return resolved.error
   const { file } = resolved
 
   if (action === 'read') return runRead(file, config)
-
-  // write / append change the block; a subagent may only read it.
-  if (isSubagentSession(exec?.agent?.session)) {
-    return {
-      ok: false,
-      code: 'READ_ONLY_SESSION',
-      message: '子代理只能读记忆区，不能写入。',
-      nextStep: '请把要记的内容放进给你的答复里，由主代理写。',
-      actionName: action,
-      file,
-    }
-  }
 
   const text = typeof args?.text === 'string' ? args.text : null
   if (text === null) {
