@@ -2,8 +2,6 @@
 
 import { concludeTurn, conclusionLine, mergeConclusions } from './conclude.js'
 
-export { mergeConclusions }
-
 const OUTCOME_RANK = { success: 0, partial: 1, failure: 2 }
 
 const FILE_TOOLS = new Set(['write', 'edit', 'edit_file', 'write_file', 'create_file', 'apply_patch'])
@@ -159,38 +157,15 @@ function firstUserText(events) {
   return ''
 }
 
-/** Total length budget for a memory's `summary` (unchanged from before B). */
+/** Total length budget for a memory's `summary` (unchanged since B5). */
 export const SUMMARY_MAX_CHARS = 300
-
-/** What is left for `；流程：…；结果：…` once the conclusion is in (B5). */
-const TRAILING_MAX_CHARS = 100
-
-/**
- * Short cue kept inside `summary`; the full conclusion lives in its own column.
- *
- * Without any cue the summary would read `；流程：…；结果：成功` — it would never
- * say what the turn produced, which is what B2 was for.
- *
- * The cue deliberately does **not** start with `结论：`. `Search.textOf()` skips
- * the column whenever a summary opens that way (pre-H4 rows), so a new summary
- * that opened that way would stop its own conclusion from being indexed.
- */
-const LEAD_MAX_CHARS = 40
-const LEAD_PREFIX = '本回合：'
-
-function conclusionLead(conclusion) {
-  const body = String(conclusion?.summary ?? '').trim()
-  if (!body) return ''
-  return clip(`${LEAD_PREFIX}${body}`, LEAD_MAX_CHARS)
-}
 
 /**
  * Rule-based summary for one turn.
  *
- * B2: the summary opens with what the turn produced (a commit hash, a path, a
- * failure, or the assistant's answer), not with the user's own words clipped.
- * B6: a turn with no tool calls and no useful conclusion falls back to the old
- * behaviour — the user's text plus the outcome.
+ * Pure process description (N4): what was asked, how it was carried out, how it
+ * ended. The conclusion is **not** here — it is a separate thing the model
+ * writes through `memory_save`, and it lives on the episode (N1/N5).
  */
 export function summarizeTurn(events) {
   const userText = firstUserText(events)
@@ -209,23 +184,13 @@ export function summarizeTurn(events) {
   const title = firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
   const flowText = flow.length > 0 ? `；流程：${flow.join(' → ')}` : ''
 
-  const conclusion = concludeTurn(events)
-  const line = conclusionLine(conclusion)
-  const trailing = clip(`${flowText}；结果：${outcomeLabel(outcome)}`, TRAILING_MAX_CHARS)
-  const legacy = userText
+  // The user's own words stay at the front: they are what a person searches
+  // with, and losing them was the recall regression this change also fixes.
+  const body = userText
     ? `${clip(userText, 100)}${worked}${flowText}；结果：${outcomeLabel(outcome)}`
     : `执行 ${calls.length} 次工具调用${worked}${flowText}；结果：${outcomeLabel(outcome)}`
 
-  // H4: the conclusion now has its own column, so it is kept **out** of the
-  // summary. Indexing it in both places would count the same words twice: on
-  // real text that duplicated 32% of the tokens.
-  // B2 still holds — the summary is built from what the turn produced (path,
-  // failure, outcome) rather than from the user's own words, and B6 still keeps
-  // the old form when there is no evidence at all. B5 keeps the 300 cap.
-  const lead = conclusionLead(conclusion)
-  const body = lead ? `${lead}${trailing}` : legacy
   const summary = clip(body, SUMMARY_MAX_CHARS)
-  const action = clip(body, 200)
 
   const tags = new Set()
   for (const call of calls) tags.add(call.data?.name ?? '')
@@ -233,12 +198,11 @@ export function summarizeTurn(events) {
 
   return {
     title,
-    action: clip(action, 200),
+    action: clip(body, 200),
     flow,
     outcome: outcome.status,
     outcomeNote: outcome.note,
     summary,
-    conclusion: conclusion.summary || null,
     tags: [...tags].slice(0, 6),
   }
 }
@@ -267,10 +231,10 @@ export function mergeEpisode(rows) {
     flow,
     outcome: status,
     outcomeNote: note,
-    // H1b: the episode's conclusion is its members' conclusions joined in
-    // timeline order — `rows` arrives sorted by ts_start. `null` when no member
-    // has one; never fall back to `action` (see mergeConclusions).
-    conclusion: mergeConclusions(rows),
+    // N5: an episode's conclusion comes only from what the model passed to
+    // `memory_save`. Nothing is derived from members here — the key is kept so
+    // that `createEpisode()`'s `merged?.conclusion` still reads a value.
+    conclusion: null,
     summary: clip(`${action}${flow.length ? `；流程：${flow.join(' → ')}` : ''}；结果：${outcomeLabel({ status, note })}`, 300),
   }
 }

@@ -3,7 +3,7 @@
 import { basename } from 'node:path'
 import { classifyTurn } from './filter.js'
 import { newEpisodeId, newMemoryId } from './ids.js'
-import { capText, mergeConclusions, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
+import { capText, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
 
 const MAX_BUFFER_EVENTS = 4000
 
@@ -213,7 +213,6 @@ export class Capture {
     const text = this.search.textOf({
       title: summary.title,
       summary: summary.summary,
-      conclusion: summary.conclusion,
       flow: summary.flow,
       tags: summary.tags,
       project: state.project,
@@ -222,7 +221,6 @@ export class Capture {
     const bytes =
       Buffer.byteLength(summary.summary, 'utf8') +
       Buffer.byteLength(summary.title, 'utf8') +
-      Buffer.byteLength(summary.conclusion ?? '', 'utf8') +
       this.config.embedDims +
       256
 
@@ -236,7 +234,6 @@ export class Capture {
       tsEnd: endedAt,
       title: capped.truncated ? `${summary.title}（已截断）` : summary.title,
       summary: summary.summary,
-      conclusion: summary.conclusion ?? null,
       flow: summary.flow,
       outcome: summary.outcome,
       outcomeNote: summary.outcomeNote,
@@ -275,12 +272,11 @@ export class Capture {
   persistMemory(state, pending) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-      this.writer.write('memory', pending.memory, () => {
-        for (const episodeId of pending.episodeIds) {
-          this.store.linkEpisode(episodeId, [pending.memory.id], pending.endedAt)
-          this.refreshEpisodeConclusion(episodeId)
-        }
-      })
+        this.writer.write('memory', pending.memory, () => {
+          for (const episodeId of pending.episodeIds) {
+            this.store.linkEpisode(episodeId, [pending.memory.id], pending.endedAt)
+          }
+        })
         state.written.add(pending.key)
         return true
       } catch (error) {
@@ -294,37 +290,6 @@ export class Capture {
       }
     }
     return false
-  }
-
-  /**
-   * Recompute an episode's `conclusion` from its current members (H1b).
-   *
-   * An episode created mid-turn is born before any memory exists, so its
-   * conclusion starts as `null`. Every member linked later calls this, which is
-   * what makes the value correct after `turn/end` — the common path, since the
-   * model usually saves before the turn ends.
-   *
-   * A failure here must not break the memory write that just succeeded, so it is
-   * logged and swallowed.
-   *
-   * @param {string} episodeId - episode whose members may have changed.
-   */
-  refreshEpisodeConclusion(episodeId) {
-    try {
-      const members = this.store.episodeMemories(episodeId)
-      const conclusion = mergeConclusions(members)
-      this.store.setEpisodeConclusion(episodeId, conclusion)
-      // Keep the in-memory index in step with the row, or retrieval would use
-      // the conclusion-less embedding until the next rebuild.
-      const row = this.store.getEpisode(episodeId)
-      if (row) this.search.add('episode', row)
-    } catch (error) {
-      this.logger?.warn('EPISODE_CONCLUSION_REFRESH_FAILED', {
-        step: 'refreshEpisodeConclusion',
-        error,
-        data: { episodeId },
-      })
-    }
   }
 
   /** Retry memories that could not be written earlier (disk full, lock, ...). */
@@ -459,7 +424,8 @@ export class Capture {
     const outcomeNote = override?.outcomeNote ?? merged?.outcomeNote ?? ''
     const summaryText = override?.summary ?? merged?.summary ?? action
     const tags = override?.tags ?? []
-    const conclusion = override?.conclusion ?? merged?.conclusion ?? null
+    // N5: the only source is what the model passed to `memory_save`.
+    const conclusion = override?.conclusion ?? null
     const text = this.search.textOf({ title, action, flow, tags, project, conclusion })
     const { vec, vecScale } = this.search.encodeFor('episode', text)
     const bytes =
