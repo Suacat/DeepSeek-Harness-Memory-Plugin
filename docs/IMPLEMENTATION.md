@@ -2,9 +2,10 @@
 
 > 本文件写「代码实际怎么做」。改代码必须同步改这里。
 > 用法（四个工具、安装、配置、排错）看 [README](../README.md)；状态与下一步看 [GUIDE](../GUIDE.md)。
-> 最后核对：2026-12-13（HEAD `685c896`；改代码后要顺手改这里的行号）。核对方法：逐个文件读源码取行号。
+> 最后核对：2026-12-13（改代码后要顺手改这里的行号）。核对方法：逐个文件读源码取行号。
 
-阅读方式：文中每个事实后面都给 `文件:行`，可直接跳过去看。凡标 **⚠未记录** 的，是这次整理前文档里没有、但代码确实在做的事。
+阅读方式：文中每个事实后面都给 `文件:行`，可直接跳过去看。
+凡带 **设计对照** 的段落，是这条设计相对最初那份 `OPERATIONS.md` 的差异说明（原文怎么说 → 现约定），按用户裁定分为四类：**文档过时**（原文写旧了，按代码补全）、**设计补全**（原文没说清，补齐约定，代码不动）、**设计更正**（原文写错了）、**设计变更 / 设计追认**（行为确实改了或被追认为正式设计）。
 
 ---
 
@@ -43,12 +44,12 @@
 ```sql
 PRAGMA journal_mode = WAL;      -- 读写不互斥；同时出现 engram.db-wal / engram.db-shm
 PRAGMA synchronous  = NORMAL;   -- WAL 下的折中
-PRAGMA foreign_keys = ON;       -- 级联删除生效（写的是 ON，不是 =1）
+PRAGMA foreign_keys = ON;       -- 级联删除生效
 PRAGMA busy_timeout = 5000;     -- 锁等待 5 秒
 PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 ```
 
-> **⚠未记录**：整理前的 README 只写了 `journal_mode` / `foreign_keys` / `user_version` 三条，漏了 `synchronous` 与 `busy_timeout`，且把 `ON` 写成 `=1`。
+> **设计对照**（原文见项目最初的 `OPERATIONS.md` §4「完整 DDL」）：原文只列了 3 条（`user_version` / `journal_mode` / `foreign_keys`）→ **文档过时**，按代码补全为 4 条连接级 PRAGMA + `user_version` 单列。补的两条是 `synchronous = NORMAL` 与 `busy_timeout = 5000`；`foreign_keys` 原文写 `= 1`、代码写 `= ON`，是同一件事（SQLite 里等价），不算差异。
 
 关闭时先 `PRAGMA wal_checkpoint(TRUNCATE)`（`src/db.js:165`），失败忽略。
 
@@ -89,15 +90,19 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 
 ### II2 什么事件会「结段」写 memory
 
-**⚠未记录**：整理前的 README 只写「每个回合结束（`turn/end`）写 1 条 memories」。实际有三条入口都会强制结段：
+结段 = 把缓冲里的回合落成一条 memory。**三条入口**，其中两条是**中断/重载保底**，都是正式设计，不是 bug：
 
-| 触发 | 条件 | 出处 |
-|---|---|---|
-| `turn/end` | 正常路径 | `:124-126` → `finalize(session, state, false)` |
-| **`turn/start`** | **缓冲区非空**时强制结段 | `:116` → `finalize(session, state, true)` |
-| `session/disposed` | `dispose()` 先 flush pending 再强制 `finalize` | `:149`（强制） |
+| 触发 | 条件 | 定位 | 出处 |
+|---|---|---|---|
+| `turn/end` | 正常路径 | 主入口 | `:124-126` → `finalize(session, state, false)` |
+| `turn/start` | **缓冲区非空**时强制结段 | **中断/重载保底** | `:116` → `finalize(session, state, true)` |
+| `session/disposed` | `dispose()` 先 flush pending 再强制 `finalize` | **中断/重载保底** | `:149`（强制） |
 
-后果：上一回合若没收到 `turn/end`（中断、崩溃、进程被杀），**下一回合开始时也会把那段落成一条 memory**；`finalize` 里用 `turnOf()` 回退找 turn 号（`:249`、`:346-353`），找不到就整段丢弃（`:250-251`）。
+保底要解决的情形：上一回合没收到 `turn/end`（中断、崩溃、进程被杀、插件重载），缓冲里还压着半截对话。若只认 `turn/end`，这段就永远落不了盘。`turn/start` 与 `dispose` 这两条入口保证「已经看到的对话不丢」，代价是上一段可能被提前按当时的 reason 判定 outcome。
+
+`finalize` 里用 `turnOf()` 回退找 turn 号（`:249`、`:346-353`），找不到就整段丢弃（`:250-251`）；同 `sessionId:turn` 已经写过的不重复写（`:253-258`）。
+
+> **设计对照**（原文见项目最初的 `OPERATIONS.md` §1「自动写入」表）：原文只写了「每个回合结束（`turn/end`）1 条 memories」一条入口 → **设计追认**：`turn/start`（缓冲非空）与 `dispose` 同样是正式结段入口，定位为「中断/重载保底」，代码保留不动。
 
 ### II3 五个 episode 触发
 
@@ -220,9 +225,9 @@ weight(t) = (1 + ln tf) · ln(1 + N / (1 + df))
 
 1. `filter()` 先按 project / since / until 圈定允许集合（`:118-128`）。**project 过滤会保留 `project IS NULL` 的全局行**：条件写作 `if (project && row.project && row.project !== project) continue`（`:122`）。
 2. 词法：BM25 取分 >0 的列表；向量：余弦 >0 的列表。
-3. **兜底阈值**：`if (lexical.length === 0 && bestCosine < 0.12) return []`（`:151`）——词法一条都没命中且最佳余弦低于 0.12 时直接返回空，避免噪声。**⚠未记录**：整理前文档没写这个 0.12。
+3. **兜底阈值**：`if (lexical.length === 0 && bestCosine < 0.12) return []`（`:151`）——词法一条都没命中且最佳余弦低于 0.12 时直接返回空，避免噪声。
 4. `rrf([lexical, vectorList])`，`k = 60`（`src/rank.js:74`）。
-5. 时间衰减：`score · (1 + recencyBoost · e^(-ageDays/30))`（`src/search.js:158-160`）。**⚠未记录**：整理前只写「× 时间衰减」，没有指数与常数。
+5. 时间衰减：`score · (1 + recencyBoost · e^(-ageDays/30))`（`src/search.js:158-160`）——指数衰减，时间常数 30 天，权重 `recencyBoost` 默认 0.15。
 
 ### III6 召回流程与 hits 语义
 
@@ -236,13 +241,17 @@ weight(t) = (1 + ln tf) · ln(1 + N / (1 + df))
 
 **hits 语义**（`src/tools.js:162-172`）：
 
-- `memory_recall` 只有**未被 token 预算截断**的卡片才 `bumpHits`（`:170-172` 用 `keptIds` 过滤）。**⚠未记录**：整理前的 README 写「返回的每条都会 hits += 1」，把被打进预算外的条目也算进去了。
+- `memory_recall` **只给真正返回给模型的卡片** `bumpHits`：先 `withinBudget` 截断，再只对 `keptIds` 里的 id 加（`:170-172`）。
+  **设计补全**：原文（`OPERATIONS.md` §2.2）写「返回的每条都会 `hits += 1`」，没有说明被 token 预算截断、实际上没返回的那些算不算。现约定为「**只计返回给模型的**」，与代码一致，代码不动。
 - `memory_open` 对自己返回的每个 memory id 全部 bump（`:224`）。
 - 自增只写库（`src/db.js:338-344`，同时写 `last_hit_at`），不回写内存索引；卡片里的 `hits` 是索引载入时（激活后新写入的行取写入时）的快照（`src/search.js:96-98`）。淘汰排序读库里的真实计数，所以排序不受影响。
 
+**`total` 语义**（`src/tools.js:166-176`）：`total = cards.length`，即 `limit` 截断后、token 预算截断**前**的候选数。预算截断时 `total > items.length`，`hint` 会写「仅返回 N/M 条」。
+**设计更正**：原文（`OPERATIONS.md` §2.2 与 §7）写「`total` 是本次返回的卡片数（被 `limit` 截断后）」，把候选数当成了返回数。现约定为「limit 截断后、预算截断前的候选数；预算截断时可能大于 `items.length`」。
+
 ### III7 token 预算
 
-`estimateTokens()`（`src/rank.js:85-94`）：CJK 字符 1 个记 1 token，其余每 4 个字符记 1 token（向上取整）。**⚠未记录**：不是 BPE 计数，是按字符粗估。
+`estimateTokens()`（`src/rank.js:85-94`）：CJK 字符 1 个记 1 token，其余每 4 个字符记 1 token（向上取整）。这是按字符的粗估，不是 BPE 计数。
 
 `withinBudget()`（`:97-106`）：顺序累加，**第一条无条件保留**，之后放不下就 `break`。所以单条卡片可能超过 `recallTokenBudget`（默认 5200）。
 
@@ -368,6 +377,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 和 `src/schema.js` 的 `Config`，`test/modules.test.mjs:38-44` 会拦住漂移。
 2. **volatile 与配置页同步**：能被在线调的字段在 `Config` 上加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项，否则界面上调不到。
 3. **表单不是 Host 生成的**：`index.js:52-60` 已 `settings.configure({ auto: false })`，表单完全由 `client.js` 注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`）。
+
+   **设计对照**（原文见项目最初的 `OPERATIONS.md` §5 注）：原文写「`Config`（schemastery）可以交给 **Settings/Plugin Manager 渲染配置表单**并做类型校验」→ **设计变更**：现由插件自带配置卡片（`client.js`）+ 关闭 Host 自动合成。`Config` 保留为字段定义、默认值与 volatile 标记的来源；渲染责任在插件自己。
 4. **`src/schema.js:7-9` 的注释已过时**：注释说「Host 把 volatile 字段暴露给 Plugins 页」，实际表单由 `client.js` 提供。改这个文件时顺手改注释。
 5. **peer 只在 linked 目录生效**：`@deepseek-ai/*` 靠 `package.json:35-38` 的 `peerDependencies` 映射到运行时那份；改成 `dependencies` 会落物理副本且缺 peer。
 6. **运行版是仓库外覆盖**：改完工作副本要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载，那里没有 git 历史。

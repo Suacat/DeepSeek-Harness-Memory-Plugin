@@ -24,12 +24,16 @@
 
 | 触发 | 写入 | 代码 |
 |---|---|---|
-| 回合结束（`turn/end`） | 1 条 `memories`（原文 + 规则摘要） | `:124-126` |
-| **回合开始且缓冲区非空**（`turn/start`） | 同上——上一回合没收到 `turn/end` 时也会在这里落一条 | `:116` |
-| 会话销毁（`session/disposed`） | 先补写进行中的回合，再结段 | `:149` |
-| 空闲满 `gapMinutes`（默认 60 分钟） | 1 条 `episodes`，`trigger=idle_1h` | `:163-197`、`:205-232` |
-| 上下文占用 ≥ `pressureRatio`（默认 0.8） | 同上，`trigger=context_pressure` | `:131-134` |
-| 回合以 `max-tokens` 结束 | 同上，`trigger=max_tokens` | `:127-129` |
+| 回合结束（`turn/end`） | 1 条 `memories`（原文 + 规则摘要） | `src/capture.js:124-126` |
+| 回合开始且缓冲区非空（`turn/start`）——**中断/重载保底** | 同上 | `src/capture.js:116` |
+| 会话销毁（`session/disposed`）——**中断/重载保底** | 先补写进行中的回合，再结段 | `src/capture.js:149` |
+| 空闲满 `gapMinutes`（默认 60 分钟） | 1 条 `episodes`，`trigger=idle_1h` | `src/capture.js:163-197`、`:205-232` |
+| 上下文占用 ≥ `pressureRatio`（默认 0.8） | 同上，`trigger=context_pressure` | `src/capture.js:131-134` |
+| 回合以 `max-tokens` 结束 | 同上，`trigger=max_tokens` | `src/capture.js:127-129` |
+
+> **「中断/重载保底」是正式设计，不是 bug。** 结段（把缓冲里的回合落成 memory）有三条入口：正常路径是 `turn/end`；另外两条是保底——`turn/start` 到达时若缓冲非空（说明上一回合没收到 `turn/end`：中断、崩溃、进程被杀），以及 `session/disposed`。这样「半截回合」也能落盘，重载后不会凭空丢一段。
+>
+> **设计对照**（原文见项目最初的 `OPERATIONS.md` §1「自动写入」表）：原文只写了「每个回合结束（`turn/end`）1 条 memories」一条入口 → **设计追认**：`turn/start` 与 `dispose` 同样是正式入口，定位为「中断/重载保底」。
 
 **没有删除/修改接口**：工具面没有 `memory_delete` / `memory_update` / `memory_clear`。
 
@@ -106,10 +110,14 @@
 | `items[].time` | 结束时间（epoch ms） |
 | `items[].title` / `action` / `flow[]` / `outcome` | 摘要四要素 |
 | `items[].project` | 项目名，全局记忆为 `null` |
-| `items[].hits` | 该条在索引载入时（激活后新写入的行则为写入时）的累计召回/打开次数；之后的自增只落库、不回写卡片 |
+| `items[].hits` | 该条在索引载入时（激活后新写入的行则为写入时）的累计召回/打开次数；之后的自增只落库、不回写卡片。**只计返回给模型的那些**：被 token 预算截断掉的不加 |
 | `items[].memoryIds` | 仅 `source=memory` 时出现 |
-| `total` | 候选卡片数（`limit` 截断后、token 预算截断前）；预算截断时可能大于 `items.length` |
+| `total` | `limit` 截断后、预算截断前的候选数；预算截断时可能大于 `items.length` |
 | `hint` | 提示语：无结果 / 被 token 预算截断 / 可继续 open |
+
+> **设计对照**（原文见项目最初的 `OPERATIONS.md` §2.2）：
+> - `items[].hits`：原文只写「累计召回/打开次数」，未说明截断的算不算 → **设计补全**：明确「只计返回给模型的」。
+> - `total`：原文写「本次返回的卡片数（被 `limit` 截断后）」→ **设计更正**：那是候选数而不是返回数；预算截断时 `total > items.length`。
 
 字段定义：`src/tools.js:271-285`；`total` 与 `hint`：`:174-183`。
 
@@ -264,6 +272,8 @@
 
 `dataDir` 默认空串，解析顺序：设了 `DSH_HOME` → `%DSH_HOME%\engram`；没设 → `~/.dsh/engram`（`src/config.js:58-60`、`index.js:23`）。本机 `DSH_HOME` 即 `C:\Users\13456\.dsh`，数据在 `C:\Users\13456\.dsh\engram\`：`engram.db`（+ 运行期 `-wal`/`-shm`）、`journal\YYYY-MM-DD[-N].md`（内部归档，不是读取接口）、`log\maintenance.jsonl`（淘汰审计，一行一条 JSON）、`log\plugin.log`（每次激活一行）。后两个只追加、不轮转。
 
+> **设计对照**（原文见项目最初的 `OPERATIONS.md` §5 配置表）：原文把 `dataDir` 的默认值直接写成 `~/.dsh/engram` → 已过时。真实默认是**空串**，由 `defaultDataDir()` 现算：优先 `DSH_HOME`，其次 `~/.dsh`，再拼 `engram`。本机两者结果相同，但设了 `DSH_HOME` 的机器上路径会变。
+
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION §I](docs/IMPLEMENTATION.md)。
 
 ### 4.2 配置项（13 个）
@@ -271,7 +281,7 @@
 | 键 | 默认 | 取值范围（超出被夹紧，不报错） | 说明 |
 |---|---|---|---|
 | `enabled` | `true` | 布尔 | 总开关；`false` 时 `apply()` 直接返回，不注册任何东西 |
-| `dataDir` | `''` | 字符串 | 空串按 §4.1 解析 |
+| `dataDir` | `''` | 字符串 | 空串按 §4.1 解析（`DSH_HOME/engram`） |
 | `capacityBytes` | `1073741824` | ≥ 1024 | **L**，默认 1 GiB |
 | `evictGraceDays` | `7` | 0 – 3650 | 淘汰保护期（天）；`0` = 关闭保护 |
 | `gapMinutes` | `60` | ≥ 0（0 关闭 idle 结段） | 空闲多久结段 |
@@ -289,10 +299,12 @@
 ### 4.3 配置页与生效时机
 
 - `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile，`enabled` 与 `dataDir` 不是。
-- `index.js:52-60` 已调用 `settings.configure({ auto: false })`，**Host 不会自动生成表单**；表单由 `client.js` 在 Plugins 页注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（11 项，与 volatile 字段一一对应）。
+- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（11 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
 - `enabled` 与 `dataDir` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
 - 默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs:38-44` 有一条用例校验两者不漂移。
+
+> **设计对照**（原文见项目最初的 `OPERATIONS.md` §5 注）：原文写「插件从 `src/schema.js` 导出 `Config`（schemastery），**Settings/Plugin Manager 可以渲染配置表单并做类型校验**」→ **设计变更**：现改为插件自带配置卡片（`client.js`）+ `settings.configure({ auto: false })` 关掉 Host 自动合成表单。`Config` 仍是字段定义与默认值的唯一来源（`DEFAULTS` 不漂移由单测守住），但渲染责任已经移到插件自己。
 
 ---
 
@@ -309,7 +321,9 @@
 
 - 插件以 `link:` 装进外部目录时，DSH 的 linked-root 解析只把 **`peerDependencies` 里列出的名字**映射到运行时安装的那一份；写成 `dependencies` 会落一份物理副本，反而不走映射。
 - **版本规则**：peer 必须覆盖当前运行时。当前运行时为 `0.3.0-rc.1`，本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`，够用；DSH 再升级后两处（运行版、工作副本）一起看，避免新运行时超出 peer 范围。
-- `devDependencies` 共 **20 个**包，只为本地单测：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-error、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
+
+> **设计对照**（原文见项目最初的 `OPERATIONS.md` §3.5）：原文写 peer 为 `"@deepseek-ai/dsh-tools": "0.2.1-rc.5"`，且「peer 版本必须**等于**运行时版本，否则兼容性预检会拒绝加载」→ 已过时，现规则是「peer 是**下界**，必须**覆盖**当前运行时」（`>=0.2.2-rc.1` 覆盖 `0.3.0-rc.1`）。别再照抄精确 pin：精确 pin 会在运行时每次升级时失效。
+- `devDependencies` 共 **19 个**包，只为本地单测：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
 - 当前工作副本已有 `node_modules` 与 `pnpm-lock.yaml`（后者不进 git），可直接逐文件跑测试；需要重建依赖时：
 
 ```powershell

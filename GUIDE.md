@@ -6,7 +6,7 @@
 
 ## 是什么
 
-四个模型可见工具：`memory_save`（记一条任务）/ `memory_recall`（先回摘要）/ `memory_open`（按 id 取原文）/ `memory_stats`（只读排查）。除模型显式调用外，回合结束会自动落一条 memory，空闲、上下文压力、输出上限、会话结束会各自动结一次 episode。**没有删除或修改接口**。
+四个模型可见工具：`memory_save`（记一条任务）/ `memory_recall`（先回摘要）/ `memory_open`（按 id 取原文）/ `memory_stats`（只读排查）。除模型显式调用外，回合结束会自动落一条 memory（`turn/start` 缓冲非空与会话销毁时也会强制结段，是**中断/重载保底**，见 [IMPLEMENTATION §II2](docs/IMPLEMENTATION.md)），空闲、上下文压力、输出上限、会话结束会各自动结一次 episode。**没有删除或修改接口**。
 
 ## 先看哪
 
@@ -73,7 +73,7 @@ cd projects\dsh-memory
 
 - **peer 只在 linked 目录生效**：以 `link:` 装进 profile 时，`@deepseek-ai/*` 靠 `peerDependencies` 映射到运行时那份；改 registry 安装就走 profile 层拦截，两条路径行为不同。
 - **不要加 `dependencies`**：会落一份物理副本，`autoInstallPeers: false` 下缺 peer，反而更糟。
-- **devDependencies 只是测试环境**：20 个包，Host 不安装它们；误以为会被打包会得出错误结论。
+- **devDependencies 只是测试环境**：19 个包（与运行版一致），Host 不安装它们；误以为会被打包会得出错误结论。
 - **副本与运行版分离**：本目录改动不影响 `Documents\deepseek-harness-plugins\dsh-memory`，也不影响正在使用的记忆库。
 - **Config 默认值与 DEFAULTS 双源**：靠 `test/modules.test.mjs` 防漂移，改字段要两处一起看（schema 引用 DEFAULTS，数值只有一处）。
 - **工具参数校验的行为与早期不同**：`defineTool` 会先校验参数，缺必填直接抛参数错误（错误文案由 `@deepseek-ai/dsh-tools` 决定，本仓库看到的是含 `invalid arguments` 的报错，见 `test/tools.test.mjs:112`）；参数对象也不封闭（没有 `additionalProperties: false`）。与早期纯对象注册方式的差异仍需在使用中注意。
@@ -102,7 +102,7 @@ cd projects\dsh-memory
 ├── src\                13 个模块（schema.js：Config 定义；config.js：DEFAULTS 与夹紧；
 │                       prompt.js：注入的 tool:memory 提示词；tools.js：四个工具注册）
 ├── test\               9 个测试文件，74 条用例
-├── package.json        peerDependencies + 20 个测试用 devDependencies
+├── package.json        peerDependencies + 19 个测试用 devDependencies
 ├── cordis.patch.yml    插件注入声明（只有 insert 一行）
 ├── locale\             en.json、zh.json
 ├── icon.svg            插件图标
