@@ -82,6 +82,20 @@ export const ERROR_CODES = {
     impact: '本轮不带记忆区内容，其余功能正常',
     action: '检查记忆区文件是否存在与是否可读；L 组上线后生效',
   },
+  EPISODE_EMPTY: {
+    event: 'episode_empty',
+    level: 'warn',
+    message: '没有可归属的记忆，未创建 episode',
+    impact: '本次保存没有落库，调用方会收到 NO_CONTEXT；不会产生空壳 episode',
+    action: '正常现象（会话里还没有已落盘回合）；若频繁出现，确认本回合确实已结束并落过 memory',
+  },
+  SUBAGENT_RESTRICT_SKIPPED: {
+    event: 'subagent_restrict',
+    level: 'warn',
+    message: '子代理的工具限制没挂上',
+    impact: '子代理仍能看到 memory_save，但工具内早退仍会拦住写入（只剩一层）',
+    action: '确认 DSH 版本提供 agent.ctx.tools.restrict；持续出现请记录 DSH 版本后反馈',
+  },
   LOG_WRITE_FAILED: {
     event: 'log_write',
     level: 'warn',

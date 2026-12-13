@@ -1,6 +1,6 @@
 # dsh-memory
 
-> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **11 文件 96 条**（2026-12-13 逐文件实测全绿）。**C 组与 K 组已落地**（C：去掉 `idle_1h` / `session_end`、`gapMinutes` 废弃、库结构升 v2；K：结构化文件日志、错误码、按天轮转、`memory_stats` 排查入口）；**运行版尚未同步本次代码**，运行库也还没迁移。
+> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **12 文件 106 条**（2026-12-13 逐文件实测全绿）。**C / K / J 三组已落地**（C：去掉 `idle_1h` / `session_end`、`gapMinutes` 废弃、库结构升 v2；K：结构化文件日志、错误码、按天轮转、`memory_stats` 排查入口；J：子代理两层限制、空 episode 不建、`NO_CONTEXT`）；**运行版尚未同步本次代码**，运行库也还没迁移。
 > 一句话：本地记忆库插件。把每轮对话切成 episode，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的那个。
 
@@ -27,13 +27,14 @@ cd projects\dsh-memory
 & $node test\rank.test.mjs                                    # 单文件；9 个文件逐个跑
 ```
 
-> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），96 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
+> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），106 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
 
 ## 现在到哪一步
 
 - 插件已装进 `desktop` profile，四个工具可用，配置页已验证。
-- 源码真实使用 `defineTool` 与 `Config`；11 个测试文件 96 条（capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7 / log 16）。
+- 源码真实使用 `defineTool` 与 `Config`；12 个测试文件 106 条（capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7 / log 16 / empty-episode 10）。
 - **C 组已完成**：`idle_1h` / `session_end` 两个机器触发连同空闲计时器全部删除，`memory_save` 成为唯一显式来源；`gapMinutes` 从配置、配置页、`memory_stats` 全量移除；空库结构升到 `user_version=2`（三值 CHECK），迁移脚本 `scripts/migrate-v2.mjs` 已写好但**未对任何库执行**。
+- **J 组已完成**：子代理两层拦住写入（`agent/created` 里 `agent.ctx.tools.restrict({deny:['memory_save']})` + 工具内早退）；没有任何可归属内容时不再建空 episode，改返回 `NO_CONTEXT` 并记 `EPISODE_EMPTY`。
 - 当前状态以 [WORKSPACE.md](../../WORKSPACE.md) 的项目索引为准。
 
 ## 还差什么
@@ -42,7 +43,7 @@ cd projects\dsh-memory
 2. **peer 对齐要跟 DSH 升级一起看**：本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`；当前运行时是 `0.3.0-rc.1`，peer 范围覆盖得住；DSH 再升级时两处一起看，避免新运行时超出 peer 范围。
 3. **副本不会自动同步**：本目录改动不影响运行版；要更新运行版时，显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。
 4. **运行版与运行库都还没跟上**：代码只在工作副本；运行库仍是 v1 结构（五值 CHECK），要等代码同步 + 停插件后跑 `scripts/migrate-v2.mjs`。
-5. **其余组未开工**：J（子代理/空 episode）、A（采集过滤）、B（摘要抽结论）、D1（去重）、L（记忆区）都还是需求，见 [2026-12-13-记忆质量更新需求.md](2026-12-13-记忆质量更新需求.md)。
+5. **其余组未开工**：A（采集过滤）、B（摘要抽结论）、D1（去重）、L（记忆区）都还是需求，见 [2026-12-13-记忆质量更新需求.md](2026-12-13-记忆质量更新需求.md)。
 
 ## 日志
 
@@ -60,7 +61,7 @@ $node = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 cd projects\dsh-memory
 & $node -e "import('./index.js').then(m=>console.log(typeof m.Config))"          # 期望 function
 & $node -e "import('@deepseek-ai/dsh-tools').then(m=>console.log(typeof m.defineTool))"  # 期望 function
-# 11 个测试文件逐个跑，退出码都应 0（capture.test.mjs 的 stderr 里 disk full 是故意模拟）
+# 12 个测试文件逐个跑，退出码都应 0（capture.test.mjs 的 stderr 里 disk full 是故意模拟）
 # 别用 node --test（沙箱下 EPERM）
 & $node test\modules.test.mjs
 ```
@@ -104,7 +105,7 @@ cd projects\dsh-memory
 ├── src\                14 个模块（schema.js：Config 定义；config.js：DEFAULTS 与夹紧；
 │                       log.js：结构化日志、错误码表、按天轮转；
 │                       prompt.js：注入的 tool:memory 提示词；tools.js：四个工具注册）
-├── test\               11 个测试文件，96 条用例（db-schema 覆盖 v2 结构，log 覆盖 K 组）
+├── test\               12 个测试文件，106 条用例（db-schema 覆盖 v2 结构，log 覆盖 K 组，empty-episode 覆盖 J 组）
 ├── scripts\
 │   └── migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行，支持 --dry-run）
 ├── package.json        3 条 peerDependencies + 20 个测试用 devDependencies

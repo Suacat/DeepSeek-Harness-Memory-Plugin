@@ -331,6 +331,20 @@ export class Capture {
     }
     const state = this.state(session)
     const rows = this.store.unlinkedMemories(session.id)
+    // J2/J3: "has content" means persisted members OR a turn still in flight.
+    // The current turn is deliberately not persisted yet (it lands on
+    // `turn/end` and *then* gets linked back), so an empty `rows` alone is not
+    // an empty save. With neither, refuse here — the single guard every
+    // explicit-save entry shares — instead of writing an episode with 0 members.
+    if (rows.length === 0 && state.events.length === 0) {
+      this.logger?.warn('EPISODE_EMPTY', {
+        step: 'saveExplicit',
+        sessionId: session.id,
+        project: state.project,
+        data: { trigger: 'explicit_save' },
+      })
+      return { episode: null, memoryIds: [], reason: 'NO_CONTEXT' }
+    }
     const extra = state.events.length > 0 ? [renderTranscript(state.events)] : []
     const tsStart = rows[0]?.tsStart ?? state.events[0]?.time ?? Date.now()
     const tsEnd = state.events[state.events.length - 1]?.time ?? Date.now()
@@ -350,7 +364,9 @@ export class Capture {
       override: payload,
     })
     if (episode) this.queueEpisode(state, episode.id)
-    return { episode, memoryIds: rows.map((r) => r.id) }
+    // J2: an episode with no members is never created; report why so the tool
+    // can return NO_CONTEXT instead of a misleading "saved".
+    return { episode, memoryIds: rows.map((r) => r.id), reason: episode ? null : 'EPISODE_WRITE_FAILED' }
   }
 
   writeJournal(trigger, session, state, start, end, rows, extra) {

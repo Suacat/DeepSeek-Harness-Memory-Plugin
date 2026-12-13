@@ -156,12 +156,16 @@ test('subagent explicit saves are recorded when includeSubagents is true', () =>
   const w = world({ includeSubagents: true })
   try {
     const sub = { id: 'sub1', header: { origin: 'subagent', cwd: 'C:\\work\\demo' } }
+    // Give the subagent a captured turn: with nothing captured, J2 refuses the
+    // save regardless of who is asking (see test/empty-episode.test.mjs).
+    for (const event of turn(1, Date.now() - 5000)) w.capture.observe(sub, event)
     const result = w.capture.saveExplicit(sub, {
       title: 'sub', action: 'sub', flow: [], outcome: 'success',
       outcomeNote: '', tags: [], summary: 'sub',
     })
     assert.ok(result.episode)
     assert.equal(w.store.counts().episodes, 1)
+    assert.equal(w.store.episodeMemoryIds(result.episode.id).length, 1)
   } finally {
     w.close()
   }

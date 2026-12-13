@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **11 文件 96 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **12 文件 106 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -41,6 +41,19 @@
 
 > α 淘汰（写入门）只处理 `evictGraceDays`（默认 7 天）**之外**的条目：保护期内的 episode/memory 既不回收原文，也不删行。候选排序 `hits ASC, at ASC, id ASC`。首次写入只做初始化、不淘汰任何东西。详见 [IMPLEMENTATION §IV](docs/IMPLEMENTATION.md)。
 
+### 子代理：两层限制（J1）
+
+子代理**不许写记忆**，用两层拦住：
+
+| 层 | 在哪 | 效果 |
+|---|---|---|
+| ① 工具不可见 | `index.js` 的 `agent/created` 监听里，对 `origin === 'subagent'` 的 agent 调 `agent.ctx.tools.restrict({ deny: ['memory_save'] })` | 子代理的模型**根本看不到** `memory_save`，连尝试的机会都没有 |
+| ② 工具内早退 | `src/tools.js:77-87` 的 `capture.skipsSubagent(session)` 分支 | 即便层①没挂上（宿主旧版本、或拿不到 `agent.ctx`），调用也会被挡下并返回 `{ok:true, skipped:true, reason:'subagent'}` |
+
+**`restrict` 必须用 `agent.ctx`**：挂在插件全局 `ctx` 上会直接抛「a context-global restriction would mask every agent」——那是异常不是警告。层②是兜底，层①挂了会在日志里记 `subagent_tools_restricted`，没挂会记 `SUBAGENT_RESTRICT_SKIPPED`（降级不抛错）。
+
+> 这里**不看** `includeSubagents`：那个开关管的是「子代理的回合要不要被采集」，不是「子代理能不能建 episode」。详见 [IMPLEMENTATION §IX](docs/IMPLEMENTATION.md)。
+
 ---
 
 ## 2. 工具参考
@@ -70,9 +83,11 @@
 | `ok` | 恒为 `true`；失败会抛错而不是返回 false |
 | `skipped` | **只在跳过时出现**：子代理且 `includeSubagents=false` 时为 `true` |
 | `reason` | 同上的 `skipped` 伴生字段，值为 `subagent` |
-| `episodeId` | 新建的「总结触发」行 id（`ep_` 前缀）；跳过时为 `null` |
+| `episodeId` | 新建的「总结触发」行 id（`ep_` 前缀）；跳过或没内容时为 `null` |
 | `memoryIds` | 本次**同时关联**的已落盘记忆 id 列表。本回合自己的记忆要等回合结束才写入，所以通常是 `[]` |
 | `store.entries` / `store.bytes` / `store.capacity` | 当前条目数 / 占用字节 / 容量 L |
+| `code` | **只在没写成时出现**：`NO_CONTEXT`（会话里没有可归属的已落盘记录，也没有进行中的回合）或 `EPISODE_WRITE_FAILED`（写库失败，详情见日志）。此时 `ok:false`，不抛错 |
+| `message` | 与 `code` 配套的人话说明 |
 
 返回结构：`src/tools.js:117-122`（正常）、`:79-86`（跳过）。
 
@@ -84,6 +99,10 @@
 4. 若传了 `detail`，它会追加到**本回合**那条 memory 的原文末尾（标记 `## 补充说明（memory_save）`，`:262`）；
 5. 本回合结束时，那条 memory 会自动关联到本回合内创建的所有 episode（`:305`、`:321-325`）；
 6. 子代理且 `includeSubagents=false` 时直接返回 `{ok:true, skipped:true, reason:"subagent"}`，**不写任何行**，不执行 1–5（`src/tools.js:77-87`）。
+
+> **没有内容就不建 episode（J2/J3）**：`saveExplicit()` 在「没有可归属的已落盘记忆」**并且**「缓冲里也没有进行中的回合」时拒绝，返回 `reason: 'NO_CONTEXT'`；工具层据此返回 `{ok:false, code:'NO_CONTEXT'}`，并记一条 `EPISODE_EMPTY` 告警。
+> 只看「有没有成员」，**不看原文是否还在**——原文被空间策略回收（`content_state='trimmed'`）的 memory 仍然算成员，摘要还在就有价值。
+> 另外：**进行中的回合不算空**。当前回合要等 `turn/end` 才落盘、再回挂到本回合的 episode，所以在回合中途 `memory_save` 时 `memoryIds` 是 `[]`，但 episode 会正常创建。
 
 ---
 
@@ -210,7 +229,7 @@
   icon.svg              图标
   scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       11 个测试文件、96 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       12 个测试文件、106 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -364,7 +383,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 96）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7 / log 16。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 106）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7 / log 16 / empty-episode 10。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 

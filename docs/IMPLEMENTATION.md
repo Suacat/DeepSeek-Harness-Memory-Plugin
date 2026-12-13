@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（11 个文件 / 96 条）
+### VI1 测试文件与用例（12 个文件 / 106 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -365,7 +365,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/vector.test.mjs` | 6 | 中文二元组、标识符拆分、hash 稳定、近义更近、量化保方向、空文本不出 NaN |
 | `test/db-schema.test.mjs` | 7 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写 |
 | `test/log.test.mjs` | 16 | K1 字段齐全、K2/K9 码表遍历、未知码不丢、K3 短标签、K7 跨日与 14 天清理、K6 降级与 60 秒限频、K8 环形缓冲与计数 |
-| **合计** | **96** | 无 `describe`、无 `skip`、无 `only` |
+| `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
+| **合计** | **106** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -500,6 +501,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `JOURNAL_APPEND_FAILED` | warn | journal 追加失败 |
 | `EPISODE_WRITE_FAILED` | error | 建 episode 失败 |
 | `BLOCK_READ_FAILED` | warn | 读记忆区失败（L 组上线后启用） |
+| `EPISODE_EMPTY` | warn | 没有可归属成员、也没进行中的回合，拒绝建 episode（J2/J3） |
+| `SUBAGENT_RESTRICT_SKIPPED` | warn | 子代理的 `tools.restrict` 没挂上，降级到只有工具内早退（J1） |
 | `LOG_WRITE_FAILED` | warn | 日志自身写失败（限频） |
 
 状态码 `STATE_CODES`：`capacity_changed` / `reindexed` / `evict_run` / `filtered_turn`。
@@ -542,3 +545,84 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | K8 排查入口 | `memory_stats.recentErrors` / `errorCounts` | 「recentErrors keeps the newest five」 |
 | K9 人话文案集中一处 | `ERROR_CODES[code].message/impact/action` | 「every ERROR_CODES entry carries…」 |
 | K10 不补记历史 | 第一次写入才创建文件，无回填逻辑 | 无回填代码路径 |
+
+---
+
+## IX. 子代理与空 episode（J 组）
+
+### IX.1 J1 两层限制，以及这一层的实际状态
+
+子代理不许建 episode。两层：
+
+| 层 | 位置 | 机制 |
+|---|---|---|
+| ① 宿主层藏工具 | `index.js` 的 `restrictSubagentTools()`，由 `ctx.on('agent/created', …)` 调用 | `agent.ctx.tools.restrict({ deny: ['memory_save'] })` |
+| ② 工具内早退 | `src/tools.js:77-87` | `capture.skipsSubagent(session)` → `{ok:true, skipped:true, reason:'subagent'}` |
+
+**层①已实现，是否挂上取决于宿主**：
+
+- 触发点：`ctx.on('agent/created', ({ agent }) => …)`，载荷 `{ agent, source, signal? }`（`packages/core/agent/src/runtime-types.ts:291`）。
+- 作用域来源：`agent.ctx`（`packages/core/agent/src/runtime-types.ts:203` 的 `readonly ctx: Context`）。
+- **必须用 `agent.ctx`**：`restrict()` 内部 `scopeOf(this.ctx)` 取不到作用域就抛 `tools.restrict() requires a scoped context (agent.ctx): a context-global restriction would mask every agent`（源码 `packages/core/tools/src/index.ts:273-277`；安装包 `node_modules/@deepseek-ai/dsh-tools/lib/index.js:453-468` 同一逻辑）。**那是异常不是警告**，挂在插件全局 `ctx` 上会让 `apply()` 直接失败。
+- disposer：`restrict()` 返回 exact disposer（`:295` / `:467`），用 `agent.ctx.effect?.(() => release)` 挂到 **agent 自己的作用域**，随 agent 释放，不会泄漏到下一个会话。
+- 降级：`agent.ctx.tools.restrict` 不存在、或调用抛错 → 记 `SUBAGENT_RESTRICT_SKIPPED`（warn）并返回 `false`，**只剩层②**。插件不会因为这一层挂不上而起不来。
+- 成功时记 `subagent_tools_restricted`（info），带 `deny` 列表与 `disposed_with_effect`。
+
+**不看的开关**：`includeSubagents` 只决定「子代理的回合要不要被采集」（`src/capture.js:53-55`），**不决定子代理能否建 episode**。所以这里无条件 restrict——`includeSubagents=true` 时子代理是「被采集的只读观察者」，写入仍被两层拦住。
+
+**这个开关在方案里的写法**：方案 §4 写「子代理 `includeSubagents=true` 时不加限制」。按上面这条边界，本实现**没有**照此实现，理由：该开关的既有语义是「采集」，不是「写权限」；让它兼任写开关会得到「开了采集就能写空 episode」的反直觉结果。这是与方案的一处**有意识偏离**，判据是源码 `skipsSubagent()` 的现有用法与需求 J1 的措辞（`origin='subagent' 且 includeSubagents=false` 才要求跳过）。
+
+### IX.2 J2/J3 空 episode 的唯一守卫
+
+**守卫位置**：`saveExplicit()`（`src/capture.js`），**不在** `createEpisode()`。原因见 IX.3。
+
+```js
+if (rows.length === 0 && state.events.length === 0) {
+  this.logger?.warn('EPISODE_EMPTY', { step: 'saveExplicit', … })
+  return { episode: null, memoryIds: [], reason: 'NO_CONTEXT' }
+}
+```
+
+判定是**两个条件都为空**：
+
+| 情况 | `rows` | `state.events` | 结果 |
+|---|---|---|---|
+| 全新会话，什么都没发生 | 0 | 0 | **拒绝**，`NO_CONTEXT` |
+| 回合进行中（还没 `turn/end`） | 0 | >0 | **建 episode**，回合结束回挂 memory |
+| 已有落盘回合 | >0 | 任意 | **建 episode** |
+
+「进行中的回合算内容」是既有契约：README §2.1 明写「本回合自己的记忆要等回合结束才写入，所以 `memoryIds` 通常是 `[]`」。
+
+`createEpisode()` 保持接受任意 `rows`（包括空数组且带 `override`），因为它的调用方 `closeEpisode()` 已经先判过 `rows.length === 0`，而 `saveExplicit()` 用的是上面的双条件。把判断塞进 `createEpisode()` 会破坏「回合进行中也能建 episode」这条既有行为（曾试过，`test/capture.test.mjs` 3 条用例立刻失败）。
+
+### IX.3 三个入口的关系
+
+```
+memory_save（工具）
+  └─ capture.saveExplicit()      ← J2/J3 守卫在这里（双条件）
+       └─ createEpisode()
+closeEpisode()                    ← 自己先判 rows.length === 0 返回 null
+  └─ createEpisode()
+```
+
+未来的显式保存入口应复用 `saveExplicit()`，不要直接调 `createEpisode()`。
+
+### IX.4 J4 只看成员，不看原文
+
+判定只看 `rows.length`。成员原文被空间策略回收（`content_state='trimmed'`、`content=null`）仍算成员——摘要还在就有检索价值。用例：`test/empty-episode.test.mjs`「a member whose transcript was recycled still produces an episode」。
+
+### IX.5 J2 的返回码
+
+`NO_CONTEXT` 是**工具返回码**（`{ok:false, code:'NO_CONTEXT', message:'会话里没有可归属的已落盘记录', episodeId:null, memoryIds:[], store}`），**不是日志码**。日志侧对应的是 `EPISODE_EMPTY`（warn）。两者分开是因为：日志码用于路由与统计，返回码用于让模型知道「这次没记上」。
+
+写库真失败时返回 `code: 'EPISODE_WRITE_FAILED'`（日志里也有一条同名 `error`），同样不抛错。
+
+### IX.6 J 组需求对照
+
+| 需求 | 落点 | 验证 |
+|---|---|---|
+| J1 子代理不写库 | `index.js` `restrictSubagentTools()` + `src/tools.js:77-87` | 「a subagent session is skipped by memory_save」「includeSubagents only governs capture」 |
+| J2 空内容不建 | `src/capture.js` `saveExplicit()` 双条件守卫 | 「memory_save on a session with nothing persisted returns NO_CONTEXT」 |
+| J3 单点守卫 | 同上（见 IX.3 的调用关系） | 「the explicit-save guard refuses an empty session and logs EPISODE_EMPTY」 |
+| J4 有成员原文空仍建 | 只看 `rows.length` | 「a member whose transcript was recycled still produces an episode」 |
+| J5 历史不删 | 无迁移、无删除 | 本轮未改任何数据 |

@@ -17,6 +17,52 @@ export const inject = ['tools', 'systemPrompt']
 
 export { Config } from './src/schema.js'
 
+/** Tools a subagent must not see. `memory_save` is the only writer. */
+const SUBAGENT_DENIED_TOOLS = ['memory_save']
+
+/**
+ * J1 层二：把 `memory_save` 从子代理的可见工具里藏掉。
+ *
+ * `tools.restrict()` 必须挂在**有作用域的** ctx 上——`agent.ctx` 才有作用域，
+ * 挂在插件全局 `ctx` 上会抛「a context-global restriction would mask every agent」，
+ * 那是异常不是警告（`packages/core/tools/src/index.ts:273-277`）。
+ *
+ * 返回 `true` 表示这一层真的挂上了；返回 `false` 时调用方应认为只剩层一（工具内早退）。
+ * 无论哪种情况都不会抛错：宿主层挂不上不该让插件起不来。
+ */
+function restrictSubagentTools(ctx, agent, logger) {
+  const tools = agent?.ctx?.tools
+  if (!tools || typeof tools.restrict !== 'function') {
+    logger?.warn('SUBAGENT_RESTRICT_SKIPPED', {
+      step: 'agent/created',
+      error: new Error('agent.ctx.tools.restrict is unavailable'),
+      data: { reason: 'no-scoped-tool-service' },
+    })
+    return false
+  }
+  try {
+    // The disposer is appended to the agent's own scope, so the mask lifts with
+    // the agent instead of leaking to the next session.
+    const dispose = tools.restrict({ deny: SUBAGENT_DENIED_TOOLS })
+    const release = typeof dispose === 'function' ? dispose : null
+    if (release) agent.ctx.effect?.(() => release)
+    logger?.info('subagent_tools_restricted', {
+      message: '子代理已隐藏写工具',
+      sessionId: agent?.session?.id,
+      data: { deny: SUBAGENT_DENIED_TOOLS, disposed_with_effect: Boolean(release) },
+    })
+    return true
+  } catch (error) {
+    // A failed restriction degrades to layer one (the in-tool early return).
+    logger?.warn('SUBAGENT_RESTRICT_SKIPPED', {
+      step: 'agent/created',
+      error,
+      sessionId: agent?.session?.id,
+    })
+    return false
+  }
+}
+
 export function apply(ctx, rawConfig) {
   const config = resolveConfig(rawConfig)
   if (!config.enabled) return
@@ -134,6 +180,17 @@ export function apply(ctx, rawConfig) {
         sessionId: session?.id,
       })
     }
+  })
+
+  // J1 layer two: a subagent should not even see `memory_save`. Registered with
+  // `ctx.on`, so the listener goes away with the plugin; the restriction itself
+  // is scoped to the agent and lifts with it.
+  ctx.on('agent/created', ({ agent }) => {
+    if (agent?.session?.header?.origin !== 'subagent') return
+    // No includeSubagents escape hatch here on purpose: the config flag governs
+    // whether subagent *turns are captured*, never whether a subagent may write
+    // an episode (see docs/IMPLEMENTATION.md §IX).
+    restrictSubagentTools(ctx, agent, logger)
   })
 
   registerTools({ ctx, store, search, writer, capture, config, logger })

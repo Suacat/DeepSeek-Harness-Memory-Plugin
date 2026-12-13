@@ -102,7 +102,8 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
 
       if (args.detail) capture.noteDetail(session.id, String(args.detail))
 
-      const { episode, memoryIds } = capture.saveExplicit(session, {
+      const counts = store.counts()
+      const { episode, memoryIds, reason } = capture.saveExplicit(session, {
         title,
         action,
         flow: steps,
@@ -111,9 +112,23 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
         tags,
         summary,
       })
-      if (!episode) throw new Error('memory_save could not persist the episode; check the data directory')
+      // J2: nothing to attribute → structured failure, not a throw (K1 result
+      // convention). A real write error is logged as EPISODE_WRITE_FAILED and
+      // reported here the same way, so the model learns the save did not land.
+      if (!episode) {
+        return {
+          ok: false,
+          code: reason ?? 'EPISODE_WRITE_FAILED',
+          message:
+            reason === 'NO_CONTEXT'
+              ? '会话里没有可归属的已落盘记录'
+              : '保存失败：episode 未能写入，详情见日志 EPISODE_WRITE_FAILED',
+          episodeId: null,
+          memoryIds: [],
+          store: { entries: counts.entries, bytes: counts.bytes, capacity: config.capacityBytes },
+        }
+      }
 
-      const counts = store.counts()
       return {
         ok: true,
         episodeId: episode.id,
