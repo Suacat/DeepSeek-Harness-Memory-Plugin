@@ -173,15 +173,22 @@ export class Store {
     this.db.exec(SCHEMA)
     const version = this.db.prepare('PRAGMA user_version').get().user_version ?? 0
 
-    // A brand-new file was just created at the current shape: stamp it and go.
+    // Three cases, each handled explicitly. The `default` arm is the only one
+    // that refuses, and it only covers versions **above** this build — an
+    // existing file at exactly `SCHEMA_VERSION` must open normally, which is
+    // the common case: the plugin restarts onto the database it just migrated.
+    if (version === SCHEMA_VERSION) return
+
+    // A brand-new file was just created at the current shape: stamp it.
     if (version === 0) {
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
       return
     }
 
-    // Any existing file is left exactly as it is. `CREATE TABLE IF NOT EXISTS`
-    // above did not touch it, so stamping a version here would mislabel the file
-    // and every later read would be wrong. `~\.dsh` databases are the user's.
+    // Any other existing file is left exactly as it is. `CREATE TABLE IF NOT
+    // EXISTS` above did not touch it, so stamping a version here would mislabel
+    // the file and every later read would be wrong. `~\.dsh` databases are the
+    // user's; this build never rewrites them.
     this.db.close()
     if (version < SCHEMA_VERSION) {
       throw new Error(
@@ -190,10 +197,12 @@ export class Store {
           `(it makes a backup; use --dry-run to preview). The file was not modified.`,
       )
     }
-    throw new Error(
-      `dsh-memory: this database is schema v${version}, newer than this build (v${SCHEMA_VERSION}). ` +
-        `Upgrade the plugin instead of rewriting the database. The file was not modified.`,
-    )
+    if (version > SCHEMA_VERSION) {
+      throw new Error(
+        `dsh-memory: this database is schema v${version}, newer than this build (v${SCHEMA_VERSION}). ` +
+          `Upgrade the plugin instead of rewriting the database. The file was not modified.`,
+      )
+    }
   }
 
   close() {

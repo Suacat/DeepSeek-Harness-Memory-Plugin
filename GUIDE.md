@@ -1,6 +1,6 @@
 # dsh-memory
 
-> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **16 文件 197 条**（2026-12-14 逐文件实测全绿）。**十组全部落地**（C：去掉 `idle_1h` / `session_end`、`gapMinutes` 废弃、库结构升 v2；K：结构化文件日志、错误码、按天轮转、`memory_stats` 排查入口；J：子代理两层限制、空 episode 不建、`NO_CONTEXT`；A：六类系统注入回合不再入库；B：摘要改为抽结论，H1~H3 随之落地；D1：核实现有 `recall()` 已满足去重，只补回归测试；L：记忆区 `memory.md` + `memory_note` 工具 + system 段；H4~H7：两表加 `conclusion` 列、检索接入、迁移脚本补齐；H1b：episode 结论由成员 memory 汇总）。**C/K/J/A/B 已上线生效**；H1b 修复待同步到运行版。**迁移脚本已就绪但一次都没执行过**，运行库仍是 v1。
+> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **16 文件 198 条**（2026-12-14 逐文件实测全绿）。**十组全部落地**（C：去掉 `idle_1h` / `session_end`、`gapMinutes` 废弃、库结构升 v2；K：结构化文件日志、错误码、按天轮转、`memory_stats` 排查入口；J：子代理两层限制、空 episode 不建、`NO_CONTEXT`；A：六类系统注入回合不再入库；B：摘要改为抽结论，H1~H3 随之落地；D1：核实现有 `recall()` 已满足去重，只补回归测试；L：记忆区 `memory.md` + `memory_note` 工具 + system 段；H4~H7：两表加 `conclusion` 列、检索接入、迁移脚本补齐；H1b：episode 结论由成员 memory 汇总）。**C/K/J/A/B 已上线生效**；H1b 修复待同步到运行版。**迁移脚本已就绪但一次都没执行过**，运行库仍是 v1。
 > 一句话：本地记忆库插件。把每轮对话切成 episode，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的那个。
 
@@ -27,12 +27,12 @@ cd projects\dsh-memory
 & $node test\rank.test.mjs                                    # 单文件；9 个文件逐个跑
 ```
 
-> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），197 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
+> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），198 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
 
 ## 现在到哪一步
 
 - 插件已装进 `desktop` profile，四个工具可用，配置页已验证。
-- 源码真实使用 `defineTool` 与 `Config`；16 个测试文件 197 条（block 17 / capture 20 / db-schema 14 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / modules 5 / note-tool 23 / rank 6 / search 15 / summarize 11 / tools 7 / vector 6）。
+- 源码真实使用 `defineTool` 与 `Config`；16 个测试文件 198 条（block 17 / capture 20 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / modules 5 / note-tool 23 / rank 6 / search 15 / summarize 11 / tools 7 / vector 6）。
 - **C 组已完成**：`idle_1h` / `session_end` 两个机器触发连同空闲计时器全部删除，`memory_save` 成为唯一显式来源；`gapMinutes` 从配置、配置页、`memory_stats` 全量移除；空库结构升到 `user_version=2`（三值 CHECK），迁移脚本 `scripts/migrate-v2.mjs` 已写好但**未对任何库执行**。
 - **J 组已完成**：子代理两层拦住写入（`agent/created` 里 `agent.ctx.tools.restrict({deny:['memory_save']})` + 工具内早退）；没有任何可归属内容时不再建空 episode，改返回 `NO_CONTEXT` 并记 `EPISODE_EMPTY`。
 - **A 组已完成**：六类机器注入（子代理通知 / 时间采样 / checkpoint / plan 切换 / goal_round / 定时提醒）整回合不再入库，实测命中 167/167、误伤 0/602；开关 `filterSystemInjection` 默认开，配置页可关。
@@ -114,7 +114,7 @@ cd projects\dsh-memory
 │                       conclude.js：从工具结果抽结论（提交/路径/失败/助手话）；
 │                       block.js：记忆区读写（码点计数、原子写、截断）；note-tool.js：memory_note；
 │                       prompt.js：两段系统提示词；tools.js：五个工具注册）
-├── test\               16 个测试文件，197 条用例（db-schema v3、log K、empty-episode J、filter A、search D1、block/note-tool L、migrate-v3）
+├── test\               16 个测试文件，198 条用例（db-schema v3、log K、empty-episode J、filter A、search D1、block/note-tool L、migrate-v3）
 ├── scripts\
 │   ├── migrate-v2.mjs  迁移脚本（v1 → v2，人工确认后执行，支持 --dry-run）
 │   └── migrate-v3.mjs  迁移脚本（v2 → v3，删 memories.conclusion）

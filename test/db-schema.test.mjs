@@ -267,3 +267,61 @@ test('opening a brand-new path creates the current schema version', () => {
     assert.ok(store)
   })
 })
+// --- reopening a database this build already produced ---------------------
+//
+// The gap that let a P0 through: every earlier case either created a file or
+// expected a refusal, so nothing exercised the ordinary restart path — open an
+// existing file whose version **is** SCHEMA_VERSION. That is what happens right
+// after `migrate-v3.mjs`, and it must work.
+
+test('opening an existing v3 database succeeds', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dshmem-schema-reopen-'))
+  const path = join(dir, 'engram.db')
+  try {
+    const first = new Store(path)
+    first.insertMemory({
+      id: 'mem_reopen', sessionId: 's1', turn: 1, project: 'p', cwd: '/p',
+      tsStart: 1, tsEnd: 2, title: '重开', summary: '重开一次读得回来', flow: [],
+      outcome: 'success', outcomeNote: '', tags: [], content: '正文', contentState: 'full',
+      bytes: 10, contentBytes: 2,
+    })
+    first.insertEpisode({
+      id: 'ep_reopen', createdAt: 2, trigger: 'explicit_save', sessionId: 's1', project: 'p',
+      cwd: '/p', tsStart: 1, tsEnd: 2, title: '重开', action: 'a', flow: [],
+      outcome: 'success', outcomeNote: '', tags: [], memoryCount: 1,
+      conclusion: '提交 abc1234：重开后还在', bytes: 10,
+    })
+    const before = first.counts()
+    first.close()
+
+    // Exactly what the plugin does on the next start.
+    let second
+    assert.doesNotThrow(() => {
+      second = new Store(path)
+    }, 'reopening a database this build wrote must not throw')
+
+    try {
+      assert.equal(second.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION, 'version stays put')
+      const memory = second.getMemory('mem_reopen')
+      assert.equal(memory.summary, '重开一次读得回来')
+      const episode = second.getEpisode('ep_reopen')
+      assert.equal(episode.conclusion, '提交 abc1234：重开后还在')
+      const after = second.counts()
+      assert.equal(after.memories, before.memories)
+      assert.equal(after.episodes, before.episodes)
+      assert.equal(after.entries, before.entries)
+    } finally {
+      second.close()
+    }
+
+    // A third open still works: the guard must be idempotent.
+    const third = new Store(path)
+    try {
+      assert.equal(third.counts().memories, before.memories)
+    } finally {
+      third.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

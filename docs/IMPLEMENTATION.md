@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（16 个文件 / 197 条）
+### VI1 测试文件与用例（16 个文件 / 198 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -370,7 +370,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/block.test.mjs` | 17 | L1 码点计数（emoji 算 1、不劈开代理对）、L1 原子写（无 tmp 残留、失败保留旧内容）、L2 空串删文件、L2 截断带上限说明、路径解析 |
 | `test/note-tool.test.mjs` | 23 | L2 read/write/append、空串清空、上限拒绝与边界、L5 子代理只读（读正常、写/追加被拒且文件不变）、参数错误三码、`defineTool` 形状、P3 每步现读 |
 | `test/migrate-v3.test.mjs` | 6 | v2 库迁 v3：**episode_memory 行数前后一致**、逐行比对链接、结论全清、幂等、dry-run 不写、无表跳过、未来版本拒绝、v3 库跑 migrate-v2 退 0 |
-| **合计** | **197** | 无 `describe`、无 `skip`、无 `only` |
+| **合计** | **198** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -1163,6 +1163,49 @@ if (version < SCHEMA_VERSION) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSI
 
 实测（`tmp/p6-guard.mjs`）：v2 库抛
 `dsh-memory: this database is schema v2, but this build needs v3. Run \`node scripts/migrate-v3.mjs --db <path>\` first ...`，且事后 `user_version` 仍是 2、`conclusion` 列仍在。
+
+### XVI.2a 那次 P0：正常库被自己的守卫拒了
+
+第一版守卫写成这样：
+
+```js
+if (version === 0) { stamp; return }        // 新库
+this.db.close()
+if (version < SCHEMA_VERSION) throw ...     // 老库
+throw new Error('newer than this build')    // ← 无条件抛
+```
+
+**`version === SCHEMA_VERSION` 这一支没写。** 前两支都不命中，落到最后的无条件 `throw`，于是 `new Store()` 打开一个**刚迁移好的 v3 库**时抛：
+
+```
+dsh-memory: this database is schema v3, newer than this build (v3).
+```
+
+后果是致命的：`migrate-v3` 跑完，插件起不来，整个 dsh-memory 挂掉。这是「最危险的一类错误」的实例——单测可能过，上线才炸。
+
+**为什么测试没抓到**：`db-schema.test.mjs` 的四条只覆盖「新库(0) / v2 拒 / v99 拒 / 同进程新建」。**没有一条测「用新代码重新打开一个已是 v3 的文件」**，而那恰好是插件每次重启都要走的路。
+
+**修法**：三分支显式写开，`throw` 只在 `version > SCHEMA_VERSION` 时走到：
+
+```js
+if (version === SCHEMA_VERSION) return   // 正常重启，文件不动
+if (version === 0) { stamp; return }     // 新库
+this.db.close()
+if (version < SCHEMA_VERSION) throw ...  // 老库，提示迁移
+if (version > SCHEMA_VERSION) throw ...  // 未来版本，提示升级插件
+```
+
+**补的用例**：`opening an existing v3 database succeeds`——建库→写一条 memory 和一条 episode→close→**重新 new Store**，断言不抛错、`user_version` 仍是 3、`getMemory`/`getEpisode` 读得回来、`counts()` 一致，并且**第三次打开**也成立（守卫必须幂等）。
+
+**负向验证**（`tmp/negative-reopen.mjs`）：把那一行 `if (version === SCHEMA_VERSION) return` 删掉再跑，用例精确变红：
+
+```
+withFix:    pass 15 fail 0
+withoutFix: pass 14 fail 1  →  "opening an existing v3 database succeeds"
+restoredByteForByte: true
+```
+
+**教训**：版本守卫是「三分支」问题（小于 / 等于 / 大于），写成「小于就拒绝、其余也拒绝」必然把等于那一支吃掉。凡是 `if (a) return; if (b) throw; throw` 这种收尾无条件抛的结构，都要问一句「a 和 b 都不命中时，这一支真的该抛吗」。
 
 ### XVI.3 `migrate-v3.mjs` 的关键点
 
