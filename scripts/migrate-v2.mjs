@@ -7,9 +7,11 @@
  *     ('explicit_save','context_pressure','max_tokens') — drops `idle_1h`
  *     and `session_end`, which the plugin no longer generates (C1).
  *   - `PRAGMA user_version` 1 → 2.
- *   - `conclusion TEXT` column is added to `episodes` (needed by H1/H4; the
- *     new-shape table in `src/db.js` must match this script exactly).
- *   - `conclusion TEXT` column is added to `memories` (H4).
+ *   - `conclusion TEXT` column is added to `episodes` (the new-shape table in
+ *     `src/db.js` must match this script exactly).
+ *
+ * The `memories.conclusion` column this script used to add was removed again in
+ * schema v3; `migrate-v3.mjs` takes it away. Nothing here touches it.
  *
  * Old rows are NOT deleted (C4). Their trigger is mapped:
  *   idle_1h | session_end → explicit_save
@@ -177,9 +179,10 @@ function userVersion(db) {
 /**
  * Already migrated?
  *
- * All four conditions must hold, so a database that somehow has the narrowed
- * CHECK but still lacks `memories.conclusion` is **not** treated as done — the
- * memories path is cheap and runs on its own.
+ * Three conditions: the narrowed CHECK, a version at least 2, and the
+ * `episodes.conclusion` column. `memories.conclusion` is deliberately **not**
+ * checked — schema v3 removes it, so requiring it would make this script treat
+ * a v3 database as "not migrated" and try to rebuild it.
  */
 function isMigrated(db) {
   const sql = tableSql(db, 'episodes')
@@ -189,7 +192,6 @@ function isMigrated(db) {
   if (!narrowed) return false
   if (userVersion(db) < SCHEMA_VERSION) return false
   if (!hasColumn(db, 'episodes', 'conclusion')) return false
-  if (existingTables(db).includes('memories') && !hasColumn(db, 'memories', 'conclusion')) return false
   const legacy = db
     .prepare(`SELECT COUNT(*) AS n FROM episodes WHERE trigger IN (${OLD_TRIGGERS.map(() => '?').join(',')})`)
     .get(...OLD_TRIGGERS).n
@@ -227,20 +229,6 @@ function rebuildEpisodes(db) {
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
 }
 
-/**
- * Add `conclusion` to `memories`. Caller owns the transaction.
- *
- * `memories` has no CHECK to replace, so this is the cheap path — no rebuild,
- * no row copy, no indexes to recreate. SQLite's ADD COLUMN is O(1) metadata.
- *
- * @returns {boolean} true when the column was added, false when it already existed.
- */
-function addMemoriesConclusion(db) {
-  if (hasColumn(db, 'memories', 'conclusion')) return false
-  db.exec('ALTER TABLE memories ADD COLUMN conclusion TEXT')
-  return true
-}
-
 function main() {
   const opts = parseArgs(process.argv.slice(2))
   if (opts.help || !opts.db) {
@@ -250,7 +238,8 @@ function main() {
         '  --no-backup   skip the <dir>/backup/engram-<ts>.db copy (not recommended)\n' +
         `rebuilds episodes to schema v${SCHEMA_VERSION}: trigger CHECK narrowed to\n` +
         `${NEW_TRIGGERS.join(', ')}; idle_1h/session_end rows mapped to explicit_save.\n` +
-        'adds conclusion TEXT to episodes (by rebuild) and to memories (by ALTER TABLE).',
+        'adds conclusion TEXT to episodes (by rebuild). memories.conclusion is a v3',
+        'concern and is not touched here.',
     )
     process.exit(opts.help ? 0 : 1)
   }
@@ -310,14 +299,8 @@ function main() {
       note: 'these will map to explicit_save; trigger_note keeps the original value',
     })
 
-    const hasEpConclusion = hasColumn(db, 'episodes', 'conclusion')
+    step('preflight.conclusion_column', { episodes: hasColumn(db, 'episodes', 'conclusion') })
     const hasMemories = existingTables(db).includes('memories')
-    const hasMemConclusion = hasMemories ? hasColumn(db, 'memories', 'conclusion') : null
-    step('preflight.conclusion_column', {
-      episodes: hasEpConclusion,
-      memories: hasMemConclusion,
-      note: hasMemories ? null : 'no memories table — nothing to alter',
-    })
 
     // Sample ids from both tables so the post-check proves rows survived, not
     // just that the counts matched.
@@ -330,7 +313,6 @@ function main() {
     if (opts.dryRun) {
       step('dry-run', {
         wouldRebuild: ['episodes'],
-        wouldAlter: hasMemories && !hasMemConclusion ? ['memories + conclusion TEXT'] : [],
         backupWouldGoTo: opts.backup ? backupPath(dbPath) : null,
       })
       report.result = 'dry-run-ok'
@@ -357,13 +339,6 @@ function main() {
       db.exec('BEGIN') // step 3
       step('BEGIN')
       rebuildEpisodes(db) // steps 4-9
-      // H4: same transaction, cheap path. A failure here rolls back the
-      // episodes rebuild too, so the database never lands half-migrated.
-      const addedMemColumn = addMemoriesConclusion(db)
-      step('memories.alter', {
-        added: addedMemColumn,
-        note: addedMemColumn ? 'ALTER TABLE memories ADD COLUMN conclusion TEXT' : 'already present',
-      })
       db.exec('COMMIT') // step 10
       committed = true
       step('COMMIT')
@@ -392,10 +367,7 @@ function main() {
       fkViolations: foreignKeyViolations(db),
       integrity: integrityOk(db),
       userVersion: userVersion(db),
-      conclusionColumns: {
-        episodes: hasColumn(db, 'episodes', 'conclusion'),
-        memories: before.memories === null ? null : hasColumn(db, 'memories', 'conclusion'),
-      },
+      conclusionColumn: hasColumn(db, 'episodes', 'conclusion'),
       memorySampleIds:
         before.memorySampleIds === undefined
           ? undefined
@@ -411,7 +383,8 @@ function main() {
     if (before.links !== null && after.links !== before.links) problems.push(`links ${before.links} -> ${after.links}`)
     if (after.fkViolations !== 0) problems.push(`foreign_key_check ${after.fkViolations} violations`)
     if (!after.integrity) problems.push('integrity_check not ok')
-    if (after.userVersion !== SCHEMA_VERSION) problems.push(`user_version ${after.userVersion}`)
+    // `>=` because a v3 database reports 3 and is also correct for this script.
+    if (after.userVersion < SCHEMA_VERSION) problems.push(`user_version ${after.userVersion} < ${SCHEMA_VERSION}`)
     if (JSON.stringify(after.sampleIds) !== JSON.stringify(before.sampleIds)) problems.push('sampled episode ids changed')
     if (
       before.memorySampleIds !== undefined &&
@@ -419,8 +392,7 @@ function main() {
     ) {
       problems.push('sampled memory ids changed')
     }
-    if (!after.conclusionColumns.episodes) problems.push('episodes.conclusion missing')
-    if (after.conclusionColumns.memories === false) problems.push('memories.conclusion missing')
+    if (!after.conclusionColumn) problems.push('episodes.conclusion missing')
     for (const legacy of OLD_TRIGGERS) {
       if (after.triggers[legacy]) problems.push(`legacy trigger ${legacy} still present`)
     // C4: the original trigger value must survive in trigger_note. Comparing
@@ -443,7 +415,7 @@ function main() {
       ok: true,
       userVersion: after.userVersion,
       triggers: after.triggers,
-      conclusionColumns: after.conclusionColumns,
+      conclusionColumn: after.conclusionColumn,
     })
     report.result = 'migrated'
     return finish(db, report, opts)
