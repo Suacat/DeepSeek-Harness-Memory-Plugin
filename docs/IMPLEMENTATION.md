@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（14 个文件 / 152 条）
+### VI1 测试文件与用例（14 个文件 / 157 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -368,7 +368,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
 | `test/filter.test.mjs` | 16 | A1 六类前缀各自命中真实样本、A3 正文提及/其它 source/非文本块不误伤、回合级「一条真话即保留」、A2 开关、过滤后不落库但有 `filtered_turn` |
 | `test/conclude.test.mjs` | 25 | B 组五级证据各自命中（提交括号/提交中文/路径/patch 头/退出码）、助手话作为证据、H1 前缀、H3 截断不吃前缀、helper 边界 |
-| **合计** | **152** | 无 `describe`、无 `skip`、无 `only` |
+| **合计** | **157** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -803,3 +803,77 @@ finalize() → 已有 written 去重检查 → [A: classifyTurn 过滤] → 落 
 | H1 结论前缀 | `conclusionLine()` | 「always starts with 结论：」 |
 | H2 参与检索 | 既有 `textOf()` | 见 XI.4 |
 | H3 ≤200 字加 `…` | `conclusionLine()` 的 `room` 计算 | 「cut to 200 chars with an ellipsis」 |
+
+---
+
+## XII. 召回按 episode 去重（D1）
+
+### XII.1 结论：现有实现已经满足，**本组没改逻辑**
+
+`recall()`（`src/search.js:177-192`）的现状：
+
+```js
+const episodes = this.query('episode', query, filter, now).slice(0, limit)   // :179
+const covered = new Set()
+for (const hit of episodes) {
+  for (const id of this.store.episodeMemoryIds(hit.row.id)) covered.add(id) // :181-183
+}
+const need = limit - episodes.length
+const memories = need > 0
+  ? this.query('memory', query, filter, now)
+      .filter((hit) => !covered.has(hit.row.id))                            // :188
+      .slice(0, need)
+  : []
+```
+
+三个关键点逐项核对：
+
+| 核对项 | 现状 | 结论 |
+|---|---|---|
+| `covered` 何时生效 | 只从**已返回的** `episodes` 里收集成员（`:181-182`） | ✅ 没进结果的 episode 不会吞掉它的成员 |
+| 先收集再去重 vs 边收边跳 | 先跑完 episode 阶段、建 `covered`，再**整体过滤** memory 阶段 | ✅ 与排序无关，不存在「memory 先收进来」的窗口 |
+| 多 episode 共享成员 | `covered` 是 `Set`，两个 episode 的成员都往里加 | ✅ 只跳过，不会重复计数 |
+
+只有 episode 阶段占满 `limit` 时 `need <= 0`，memory 阶段直接返回 `[]`（`:184-190`）——这时 `covered` 根本用不上，也不会误删。
+
+### XII.2 用变异测试证明用例真的有牙
+
+四个边界用例全过不足以说明问题（可能是空过）。所以把实现**故意改坏**，看用例会不会红（`tmp/d-mutate.mjs`）：
+
+| 破坏方式 | 「episode+成员同时高分」 | 「episode 没命中时成员仍返回」 | 「两 episode 共享成员」 |
+|---|---|---|---|
+| 去掉整个 `covered` 过滤 | **变红 ✓** | 仍通过 | **变红 ✓** |
+| 过度去重：扣掉**所有** episode 的成员 | 仍通过 | **变红 ✓** | 仍通过 |
+
+两个方向各有用例守住：少去重 → 第一条红；多去重 → 第二条红。这正是 D1 的两侧边界。
+
+### XII.3 真实数据验证（`tmp\d-verify\`）
+
+| 项 | 结果 |
+|---|---|
+| 库规模 | 252 episodes / 769 memories |
+| 被 episode 覆盖的 memory | 727/769；孤儿 42 条 |
+| 12 次真实 episode 标题查询 | 泄露（返回了被覆盖成员）**0**，重复 **0** |
+| 30 次 probe 的 `dedupAte` 明细 | 24 次去重确实有成员被扣掉 |
+| 精简 episode 到 6 个后（memory 阶段真正执行） | 60 次查询返回 34 条 memory，**泄露 0** |
+| 专查「episode 不命中、成员该返回」 | 50 次查询中 **43 次成员正常返回**，0 次被误吞 |
+
+### XII.4 一个值得注意的真实观察（不是 bug，但影响 D1 的实际作用）
+
+在**完整的**真实库上，30 次 probe 里 **30 次 episode 都占满了 `limit=5`**（`rawEpisodeHits` 常在 100~180），于是 `need <= 0`，memory 阶段一次都没执行。
+
+也就是说：**当前库规模和查询习惯下，D1 的去重分支实际上很少被走到**——不是它错了，而是 episode 阶段太容易占满槽位。`limit` 来自 `memory_recall` 的 `args.limit`（默认 `recallLimit`=5，上限 20，`src/tools.js:171`）。
+
+这带来一个真实的召回问题：**即使一条 memory 是孤儿（不属于任何 episode），只要用它的标题查，返回的仍是 5 条 episode、0 条 memory**（实测 6/6 次都是这样，`limit` 从 1 试到 20 结果相同）。用户想找的原文所在条目根本不出现。
+
+> 这**不属于 D1 的范围**（D1 只要求「命中 episode 时成员不重复返回」），所以本组没有改它。记录在此供后续决策：若要让 memory 有机会出现，需要给 episode 阶段设上限（如 `max(1, floor(limit/2))`）或按需分配槽位。**要不要改属于需求调整，不在 D1 权限内。**
+
+### XII.5 D2
+
+| 需求 | 现状 |
+|---|---|
+| `source` 区分 | `cardOf(source, row)` 写入 `source`（`src/tools.js:288-291`） |
+| `ep_` / `mem_` 前缀 | id 本身带前缀，`memory_open` 按 `id.startsWith('ep_')` 分流（`src/tools.js:223`） |
+| `hint` 提示 | `items/total/hint` 三态（`src/tools.js:192-195`） |
+
+**D2 无需改动。**

@@ -177,3 +177,107 @@ test('unrelated queries return nothing instead of noise', () => {
     w.close()
   }
 })
+
+// --- D1: dedup by episode linkage (recall()) -------------------------------
+
+/** All ids returned by one recall call, in order. */
+const idsOf = ({ episodes, memories }) => [
+  ...episodes.map((hit) => hit.row.id),
+  ...memories.map((hit) => hit.row.id),
+]
+
+test('D1: an episode and its member both rank high, only the episode returns', () => {
+  const w = world()
+  try {
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL 并重建权限', turn: 1 })
+    addEpisode(w, { id: 'ep1', title: '沙箱拒写修复', action: '定位 ACL 并重建权限', memoryIds: ['m1'] })
+
+    for (const limit of [1, 2, 5]) {
+      const out = w.search.recall({ query: '沙箱 ACL 权限', limit, project: 'p' })
+      const ids = idsOf(out)
+      assert.ok(ids.includes('ep1'), `limit=${limit} must return the episode`)
+      assert.equal(ids.includes('m1'), false, `limit=${limit} must not also return the member`)
+      assert.equal(new Set(ids).size, ids.length, `limit=${limit} must not repeat ids`)
+    }
+  } finally {
+    w.close()
+  }
+})
+
+test('D1: the dedup holds across different queries on the same data', () => {
+  const w = world()
+  try {
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL 并重建权限', turn: 1 })
+    addMemory(w, { id: 'm2', title: '日志轮转', summary: '按天切分 events 文件', turn: 2 })
+    addEpisode(w, { id: 'ep1', title: '沙箱拒写修复', action: '定位 ACL 并重建权限', memoryIds: ['m1'] })
+    addEpisode(w, { id: 'ep2', title: '日志轮转', action: '按天切分 events 文件', memoryIds: ['m2'] })
+
+    for (const query of ['沙箱 ACL', '池', '修复', '日志 events', '轮转 切分']) {
+      const ids = idsOf(w.search.recall({ query, limit: 5, project: 'p' }))
+      const episodeIds = ids.filter((id) => id.startsWith('ep_') || id.startsWith('ep'))
+      const memoryIds = ids.filter((id) => (id.startsWith('mem') || /^m\d/.test(id)))
+      // Any member whose episode is in the result must be absent.
+      for (const entry of w.store.allEpisodes()) {
+        if (!episodeIds.includes(entry.id)) continue
+        for (const member of w.store.episodeMemoryIds(entry.id)) {
+          assert.equal(memoryIds.includes(member), false, `query="${query}": ${member} covered by ${entry.id}`)
+        }
+      }
+      assert.equal(new Set(ids).size, ids.length, `query="${query}" repeats an id`)
+    }
+  } finally {
+    w.close()
+  }
+})
+
+test('D1: a memory whose episode did NOT match is still returned', () => {
+  const w = world()
+  try {
+    // The episode talks about something else, so the query must not match it;
+    // its member memory does match and must survive the dedup. This is the
+    // dangerous side effect: an over-eager `covered` set would swallow it.
+    addMemory(w, { id: 'm1', title: 'SQLite 索引优化', summary: '给 memories 加复合索引', turn: 1 })
+    addEpisode(w, { id: 'ep1', title: '部署脚本调整', action: '修改 docker compose 端口', memoryIds: ['m1'] })
+
+    const out = w.search.recall({ query: 'SQLite 索引 复合', limit: 5, project: 'p' })
+    assert.deepEqual(out.episodes.map((h) => h.row.id), [], 'the episode does not match this query')
+    assert.deepEqual(out.memories.map((h) => h.row.id), ['m1'], 'the member memory is still returned')
+  } finally {
+    w.close()
+  }
+})
+
+test('D1: a memory shared by two episodes is skipped once, not twice', () => {
+  const w = world()
+  try {
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL', turn: 1 })
+    addMemory(w, { id: 'm2', title: '沙箱补充', summary: '重建沙箱 ACL', turn: 2 })
+    addEpisode(w, { id: 'ep1', title: '沙箱任务 A', action: '修复沙箱 ACL', memoryIds: ['m1', 'm2'] })
+    addEpisode(w, { id: 'ep2', title: '沙箱任务 B', action: '再修沙箱 ACL', memoryIds: ['m1'] })
+
+    const out = w.search.recall({ query: '沙箱 ACL', limit: 5, project: 'p' })
+    const ids = idsOf(out)
+    assert.equal(ids.includes('m1'), false, 'm1 is covered by both returned episodes')
+    assert.equal(ids.includes('m2'), false, 'm2 is covered by ep1')
+    assert.equal(new Set(ids).size, ids.length)
+  } finally {
+    w.close()
+  }
+})
+
+test('D1: a memory with no episode at all is never deduped away', () => {
+  const w = world()
+  try {
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL', turn: 1 })
+    addMemory(w, { id: 'm2', title: '独立记录', summary: '没有任何 episode 覆盖', turn: 2 })
+    addEpisode(w, { id: 'ep1', title: '沙箱任务', action: '修复沙箱 ACL', memoryIds: ['m1'] })
+
+    const out = w.search.recall({ query: '沙箱 ACL 独立记录', limit: 5, project: 'p' })
+    const ids = idsOf(out)
+    assert.ok(ids.includes('ep1'))
+    assert.equal(ids.includes('m1'), false)
+    assert.ok(ids.includes('m2'), 'an orphan memory keeps its own slot')
+  } finally {
+    w.close()
+  }
+})
