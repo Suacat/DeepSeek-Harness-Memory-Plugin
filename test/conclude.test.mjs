@@ -220,3 +220,27 @@ test('shortPath keeps the last two segments', () => {
   assert.equal(shortPath('b.ts'), 'b.ts')
   assert.equal(shortPath(''), '')
 })
+
+// --- assistant prose as evidence -------------------------------------------
+
+test('a commit the assistant reports in prose is picked up', () => {
+  // 121 of these in the store use backticks, 77 use a bare hash.
+  for (const text of ['提交 `5f48a15`），包含 12 步流程。', '改好了（提交 2146bb1）。迁移不再提前做']) {
+    const out = concludeTurn([call('run_code', { code: 'x' }), result('ok'), assistant(text)])
+    assert.ok(out.commit, `no commit in: ${text}`)
+    assert.equal(out.source, 'commit')
+    assert.match(out.summary, /^提交 [0-9a-f]{7}/)
+  }
+})
+
+test('a hash-looking token that is not a commit is not mistaken for one', () => {
+  const out = concludeTurn([assistant('session_id="session-0f1e2d3c4b5a"')])
+  assert.equal(out.commit, null)
+})
+
+test('a path the assistant mentions in prose becomes the conclusion', () => {
+  const out = concludeTurn([call('run_code', { code: 'x' }), result('ok'), assistant('已改 projects/dsh-memory/src/a.js 与 b.ts。')])
+  assert.equal(out.source, 'path')
+  assert.ok(out.paths.length > 0)
+  assert.match(out.summary, /^改 /)
+})

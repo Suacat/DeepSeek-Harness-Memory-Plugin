@@ -1,5 +1,7 @@
 /** Deterministic, model-free summaries and timestamped transcripts. */
 
+import { concludeTurn, conclusionLine } from './conclude.js'
+
 const OUTCOME_RANK = { success: 0, partial: 1, failure: 2 }
 
 const FILE_TOOLS = new Set(['write', 'edit', 'edit_file', 'write_file', 'create_file', 'apply_patch'])
@@ -155,7 +157,20 @@ function firstUserText(events) {
   return ''
 }
 
-/** Rule-based summary for one turn. */
+/** Total length budget for a memory's `summary` (unchanged from before B). */
+export const SUMMARY_MAX_CHARS = 300
+
+/** What is left for `；流程：…；结果：…` once the conclusion is in (B5). */
+const TRAILING_MAX_CHARS = 100
+
+/**
+ * Rule-based summary for one turn.
+ *
+ * B2: the summary opens with what the turn produced (a commit hash, a path, a
+ * failure, or the assistant's answer), not with the user's own words clipped.
+ * B6: a turn with no tool calls and no useful conclusion falls back to the old
+ * behaviour — the user's text plus the outcome.
+ */
 export function summarizeTurn(events) {
   const userText = firstUserText(events)
   const calls = events.filter((e) => e.type === 'tool/call')
@@ -171,15 +186,35 @@ export function summarizeTurn(events) {
 
   const firstLine = clip(userText.split('\n').find((line) => line.trim()) ?? '', 40)
   const title = firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
-  const action = userText ? `${clip(userText, 100)}${worked}` : `执行 ${calls.length} 次工具调用${worked}`
   const flowText = flow.length > 0 ? `；流程：${flow.join(' → ')}` : ''
-  const summary = clip(`${action}${flowText}；结果：${outcomeLabel(outcome)}`, 300)
+
+  const conclusion = concludeTurn(events)
+  const line = conclusionLine(conclusion)
+  const trailing = clip(`${flowText}；结果：${outcomeLabel(outcome)}`, TRAILING_MAX_CHARS)
+  const legacy = userText
+    ? `${clip(userText, 100)}${worked}${flowText}；结果：${outcomeLabel(outcome)}`
+    : `执行 ${calls.length} 次工具调用${worked}${flowText}；结果：${outcomeLabel(outcome)}`
+
+  // B2: with evidence the summary leads with the conclusion. B6: without it the
+  // old user-text summary is kept byte-for-byte. B5: the total stays at 300.
+  const body = line ? `${line}${trailing}` : legacy
+  const summary = clip(body, SUMMARY_MAX_CHARS)
+  const action = clip(body, 200)
 
   const tags = new Set()
   for (const call of calls) tags.add(call.data?.name ?? '')
   tags.delete('')
 
-  return { title, action, flow, outcome: outcome.status, outcomeNote: outcome.note, summary, tags: [...tags].slice(0, 6) }
+  return {
+    title,
+    action: clip(action, 200),
+    flow,
+    outcome: outcome.status,
+    outcomeNote: outcome.note,
+    summary,
+    conclusion: conclusion.summary || null,
+    tags: [...tags].slice(0, 6),
+  }
 }
 
 export function outcomeLabel(outcome) {

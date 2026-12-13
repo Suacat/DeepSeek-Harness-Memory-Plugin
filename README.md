@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **13 文件 122 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **14 文件 152 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -229,7 +229,7 @@
   icon.svg              图标
   scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       13 个测试文件、122 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       14 个测试文件、152 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -384,7 +384,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 106）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7 / log 16 / empty-episode 10。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 152）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 11 / tools 3 / vector 6 / db-schema 7 / log 16 / empty-episode 10 / filter 16 / conclude 25。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -514,3 +514,43 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 ### 9.4 实测效果
 
 用真实库快照回放（`tmp\a-verify\` 副本）：167 条噪声**全部命中**（167/167），602 条真实回合**误伤 0**。详见 [IMPLEMENTATION §X](docs/IMPLEMENTATION.md)。
+
+---
+
+## 10. 摘要怎么生成（B 组）
+
+一条 memory 的 `summary` 不是「用户原话截 100 字」，而是**先说这回合产出了什么**。
+
+### 10.1 结论的五级证据
+
+按强弱依次取；同一级里能取到的都填进去：
+
+| 级 | 证据 | 渲染成 |
+|---|---|---|
+| 1 | 工具结果里的 `[master 1b7aab3] subject` | `提交 1b7aab3（master）：subject` |
+| 2 | 工具结果 / 助手话里的「提交 <hash>」 | `提交 5f48a15：…` |
+| 3 | 写文件工具（`write` / `edit` / `apply_patch`）的路径 | `改 …/src/a.js 等 3 个文件` |
+| 4 | 失败命令（`[exit code: 1]` 等五种写法都认） | `失败：[exit code: 1] <首行原因>` |
+| 5 | 以上都没有 → 最后一条助手消息的首句 | 那句话本身（≤80 字） |
+
+### 10.2 summary 的形状
+
+```
+结论：<五级证据之一，≤200 字>；流程：<若干步>；结果：<成功/失败/部分完成>
+```
+
+- `结论：` 前缀恒在（H1），整行连同前缀不超过 200 字，超了在末尾加 `…`（H3）。
+- 剩余约 100 字留给 `；流程：…；结果：…`，总长仍是原来的 300 字上限（B5）。
+- 一个回合完全没有工具调用时保持原样：`<用户原话 100 字>；流程：…；结果：…`，不会硬造一个「结论：无」（B6）。
+
+### 10.3 为什么第 2 级要看助手自己的话
+
+真实会话里 agent 常把 `git commit` 放在 `run_code` 里跑，工具返回的是程序自己的输出，未必带 `[branch hash]`；而它在收尾那句里几乎总会写「提交 `abc1234`」。实测这个形态在库里出现 121 次（带反引号）+ 77 次（不带）。
+
+### 10.4 参与检索（H2）
+
+`summary` 本来就被 `search.js` 的 `textOf()` 拼进索引文本，所以结论里的提交号、路径直接可检索——用提交号或文件名当查询词就能召回对应条目。不需要额外改索引。
+
+### 10.5 实测（H1）
+
+抽 20 条有工具产出的真实回合：结论非空 19/20，含提交号/路径/失败原因 16/20。剩下 4 条是助手确实没提提交号也没提路径（其中 1 条整回合没有任何工具产出）。扩充到 40 条时是 23/40。详见 [IMPLEMENTATION §XI](docs/IMPLEMENTATION.md)。

@@ -51,8 +51,22 @@ const COMMIT_BRACKET = /\[([\w./-]+) ([0-9a-f]{7,40})\]/g
 /** Bare 7..40 hex hash used as a last resort, e.g. `commit 1b7aab3`. */
 const COMMIT_VERB = /\bcommit ([0-9a-f]{7,40})\b/i
 
+/**
+ * The assistant saying it committed, in the wording real sessions use:
+ * `提交 \`5f48a15\`` (121 occurrences in the store) and `提交 5f48a15` (77).
+ * Tool output alone misses most commits because the agent usually runs
+ * `git commit` inside `run_code`, whose result text is the program's own.
+ */
+const COMMIT_ZH = /提交\s*`?([0-9a-f]{7,40})`?/
+
 /** `[exit code: 1]`, `exit code: 1`, `exitCode 1`, `exit code 1`. */
 const EXIT_CODE = /\bexit ?code:?\s*(\d+)\b/i
+
+/**
+ * A file path inside prose, e.g. `projects\dsh-memory\src\a.js` or `src/a.ts`.
+ * Requires a separator plus an extension, so bare words and versions skip.
+ */
+const PATH_IN_PROSE = /(?:[A-Za-z]:\\|\/)?[\w.-]+(?:[\\/][\w.-]+)*[\\/][\w.-]+\.[A-Za-z]{1,4}\b/g
 
 /** One path-ish argument key, in the order DSH tools use them. */
 const PATH_KEYS = ['path', 'file_path', 'filePath', 'target', 'filename', 'file']
@@ -125,7 +139,34 @@ export function findCommit(text) {
   }
   const bare = text.match(COMMIT_VERB)
   if (bare) return { hash: bare[1], branch: null, subject: '' }
+  const zh = text.match(COMMIT_ZH)
+  if (zh) {
+    return { hash: zh[1], branch: null, subject: subjectFromZh(text, zh) }
+  }
   return null
+}
+
+/**
+ * The words after `提交 <hash>` are only a subject when they read like one.
+ * Prose fragments such as `300 行）。写之前先抓了…` are dropped: a real subject
+ * starts with a word character and stays on the same sentence.
+ */
+function subjectFromZh(text, match) {
+  const line = text.slice(match.index).split('\n')[0]
+  const rawAfter = line.slice(match[0].length)
+  // A closing bracket means the hash was an aside: `提交 \`abc\`）包含…`.
+  // Then the sentence that follows is the summary, not this clause.
+  if (/^[）)】\]]/.test(rawAfter)) return ''
+  // Otherwise take the rest of the clause: `提交 abc1234：迁移的事不再提前做`.
+  const after = rawAfter.replace(/^[：:，,、。\s]+/, '')
+  if (!after) return ''
+  const stop = after.search(/[。！？]|[.!?](?=\s|$)/)
+  const head = stop > 0 ? after.slice(0, stop) : after
+  if (head.length < 2) return ''
+  // `300 行），覆盖需求…` is a continuation of a broken clause, not a subject:
+  // a real subject does not open with a bare quantity.
+  if (/^\d+\s*[行条个处项%）)]/.test(head)) return ''
+  return clip(head, 80)
 }
 
 /** Find an exit code in one tool result's text. */
@@ -215,6 +256,18 @@ export function concludeTurn(events = []) {
     const path = pathFromArgs(call.args, call.name)
     if (!path) continue
     if (WRITE_TOOLS.has(call.name) && !paths.includes(path)) paths.push(path)
+  }
+
+  // 1b/2b: the assistant's own closing words are evidence too. An agent that
+  // ran `git commit` inside a program often reports it only in prose.
+  if (!commit && lastAssistant) commit = findCommit(lastAssistant)
+  if (paths.length === 0 && lastAssistant) {
+    for (const match of lastAssistant.matchAll(PATH_IN_PROSE)) {
+      const candidate = match[0]
+      if (candidate.length < 5 || paths.includes(candidate)) continue
+      paths.push(candidate)
+      if (paths.length >= 3) break
+    }
   }
 
   const summary = renderConclusion({ commit, paths, failed, assistant: lastAssistant })

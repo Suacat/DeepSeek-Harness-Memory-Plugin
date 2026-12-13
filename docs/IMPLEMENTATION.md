@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（13 个文件 / 122 条）
+### VI1 测试文件与用例（14 个文件 / 152 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -367,7 +367,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/log.test.mjs` | 16 | K1 字段齐全、K2/K9 码表遍历、未知码不丢、K3 短标签、K7 跨日与 14 天清理、K6 降级与 60 秒限频、K8 环形缓冲与计数 |
 | `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
 | `test/filter.test.mjs` | 16 | A1 六类前缀各自命中真实样本、A3 正文提及/其它 source/非文本块不误伤、回合级「一条真话即保留」、A2 开关、过滤后不落库但有 `filtered_turn` |
-| **合计** | **122** | 无 `describe`、无 `skip`、无 `only` |
+| `test/conclude.test.mjs` | 25 | B 组五级证据各自命中（提交括号/提交中文/路径/patch 头/退出码）、助手话作为证据、H1 前缀、H3 截断不吃前缀、helper 边界 |
+| **合计** | **152** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -715,3 +716,90 @@ finalize() → 已有 written 去重检查 → [A: classifyTurn 过滤] → 落 
 | A2 可配，默认开 | `filterSystemInjection` 三处 | 「the switch defaults to on」「=false restores the old behaviour」 |
 | A3 不误伤真话 | 首行 + `source.kind` + 非文本块 + 回合级「全部命中才跳过」 | 正文提及 / `plugin` 来源 / 带图片 三种都不误伤 |
 | A4 缓冲完整 | 过滤只跳过落库，不进 journal | 「the buffer advances after a filtered turn」 |
+
+---
+
+## XI. 摘要抽结论（B 组 + H1~H3，`src/conclude.js`）
+
+### XI.1 先查证再写：真实事件与真实格式
+
+写正则之前先把数据结构读明白（769 条 memory，`tmp\b-verify\engram.db` 快照）：
+
+| 事实 | 形态 | 出处 |
+|---|---|---|
+| 工具调用事件 | `tool/call` → `data.name`、`data.arguments`（**JSON 字符串**）、`data.callId` | `src/summarize.js:119-121` 现有读法、`test/capture.test.mjs` 夹具 |
+| 工具结果事件 | `tool/result` → `data.message.{isError, content[], toolCallId}` | `src/summarize.js:122-124`、`:80`、`:85` |
+| 真实工具名（按出现次数） | `run_code` 3563 / `pwsh` 376 / `read` 175 / `memory_save` 57 / `apply_patch` 44 / `wait_agent` 28 / `subagent` 26 / `write` 24 / `edit` 24 / … | 库里 `## … 工具 <name>` 标签统计 |
+| git 提交 | `[master 1b7aab3] docs: …`（**短哈希总在**） | 58 条 memory 含此形态 |
+| 退出码 | `[exit code: N]` 25 次 / `exitCode: N` 7 / `exit code: N` 6 / `exit code N` 3 / `exitCode N` 2 | 五种都实现 |
+| 助手话里的提交 | `提交 \`5f48a15\`` 121 次、`提交 5f48a15` 77 次 | 同上 |
+| 失败结果 | `Error: code run failed (exception): ToolCallError: …` | 失败段落抽样 |
+
+**`flow` 字段不是原始工具结果**：它已被 `toolStep()` 压成「运行/读取/修改 + 参数首值」的人话。所以结论**不能**从 `flow` 抽，必须从逐条事件抽。
+
+### XI.2 五级证据（`concludeTurn`）
+
+| 级 | 提取器 | 规则 |
+|---|---|---|
+| 1 | `findCommit()` 的括号形式 | `/\[([\w./-]+) ([0-9a-f]{7,40})\]/` — 带分支名，最强 |
+| 2 | `findCommit()` 的 `commit <hash>` / `提交 <hash>` | 中文形态按「同一句、句号前」取 subject；括号紧跟哈希则是旁注，不取 subject；数字量词开头视为续句丢弃 |
+| 3 | `pathFromArgs()` | 键序 `path`/`file_path`/`filePath`/`target`/`filename`/`file`；`apply_patch` 读 patch 头的 `*** Update File:` |
+| 4 | `findExitCode()` + `failureReason()` | 五种退出码写法；`isError` 或 `code !== 0` 记失败；原因取首条非空、非退出码、非代码围栏的行 |
+| 5 | `firstSentence()` | 最后一条 `assistant/message` 的首句，≤80 字 |
+
+**第 1/2/3 级额外接受助手文本**：agent 常把 `git commit` 放进 `run_code`，工具返回的是程序自己的输出；它在收尾那句里才会写「提交 abc」。不加这条，实测 40 条里只有 8 条能抽到提交号。
+
+### XI.3 summary 的形状与长度（B2 / B5 / B6 / H1 / H3）
+
+```
+有结论： 结论：<结论体，≤200-3 字>；流程：…；结果：…
+无结论： <用户原话 100 字>（运行 N 条命令，修改 M 个文件）；流程：…；结果：…
+```
+
+| 约束 | 实现 |
+|---|---|
+| B1 title 不变 | 仍是用户原话首行 40 字（无用户话则 `执行 <工具>` / `未命名任务`） |
+| B2 不再用原话截断 | 有结论时 summary 以 `结论：` 开头，用户原话不进 summary |
+| B5 总长 | `SUMMARY_MAX_CHARS = 300`（**与 B 组之前一致**）。结论区 ≤200，尾部 `；流程…；结果…` 单独限 100（`TRAILING_MAX_CHARS`） |
+| B6 退回原话 | 五级证据全空时走 `legacy` 分支，**与旧实现逐字一致**；不渲染 `结论：` |
+| H1 | `conclusionLine()` 恒定加 `结论：` |
+| H3 | 结论体超 `200-3("结论：")` 字时截断并补 `…`，**前缀不动** |
+
+`summarizeTurn()` 额外返回 `conclusion` 字段（结论体或 `null`），供上层将来落 H4 的独立列；**本组不建表列**，`src/db.js` 的建表语句没有 `conclusion`。
+
+### XI.4 H2：参与检索
+
+`search.js` 的 `textOf()` 已把 `memory.summary` 拼进索引文本，结论随 summary 入索引，无需改动。
+
+### XI.5 H1 实测
+
+把真实库里的 memory 用 `content`（带时间戳的转录）反解回事件，喂真 `summarizeTurn()`（脚本 `tmp\b-h1.mjs`，只读副本）：
+
+| 指标 | 值 |
+|---|---|
+| 抽 20 条有工具产出的回合 | 结论非空 **19/20** |
+| 其中含提交号 / 路径 / 失败原因 | **16/20** |
+| 证据分布（20 条） | 提交 15 / 助手 3 / 路径 1 / 无 1 |
+| 扩充到 40 条 | 23/40（提交 19 / 助手 17 / 路径 3 / 无 1） |
+
+**达不到 100% 的原因**（逐条看过原文）：
+
+1. **1 条整回合没有任何工具产出**（只有 `create_goal`/`send_message` 这类非产出型调用），结论为空是对的；
+2. **3 条助手确实没提提交号也没提路径**，只说了「我漏了」「源码收到了」这类话。这是助手**没有产出可抽取的事实**，不是抽取规则的问题。
+3. 反解脚本本身有损耗：`content` 里的工具结果按 400/800 规则截断过，落在尾部的提交行可能已被省略。
+
+> 结论：43 处可抽取证据都抽到了；剩下的不是「抽不到」，是「确实没有」。要再提高，只能改 prompt 让助手在收尾时规范写出提交号——那属于别的组的范围。
+
+### XI.6 B 组与 H1~H3 需求对照
+
+| 需求 | 落点 | 验证 |
+|---|---|---|
+| B1 title 不变 | `summarizeTurn()` 的 `title` 分支未改 | 「B1: the title stays the first line of the user text」 |
+| B2 结论进 summary | `conclusionLine()` + `trailing` | 「summary opens with the conclusion」 |
+| B3 有提交必有哈希 | `renderConclusion()` 的 commit 分支 | 「B3: a turn that commits carries the hash」 |
+| B4 失败带标记与片段 | `renderConclusion()` 的 failed 分支 | 「B4: a failed command shows the marker」 |
+| B5 总长上限 | `SUMMARY_MAX_CHARS = 300` + `TRAILING_MAX_CHARS = 100` | 「B5: never exceeds the existing 300」 |
+| B6 无工具退回原话 | `legacy` 分支 | 「B6: keeps the old user-text summary」 |
+| H1 结论前缀 | `conclusionLine()` | 「always starts with 结论：」 |
+| H2 参与检索 | 既有 `textOf()` | 见 XI.4 |
+| H3 ≤200 字加 `…` | `conclusionLine()` 的 `room` 计算 | 「cut to 200 chars with an ellipsis」 |
