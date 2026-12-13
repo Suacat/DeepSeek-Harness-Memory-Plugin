@@ -46,10 +46,10 @@ test('a fresh database narrows the episode trigger CHECK to three values', () =>
   })
 })
 
-test('a fresh database is stamped user_version 2', () => {
+test('a fresh database is stamped user_version 3', () => {
   withStore((store) => {
-    assert.equal(SCHEMA_VERSION, 2)
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(SCHEMA_VERSION, 3)
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 3)
   })
 })
 
@@ -153,69 +153,117 @@ test('opening an existing database does not rewrite its schema version downward'
     raw.exec('PRAGMA user_version = 7')
     raw.close()
 
-    const second = new Store(path)
-    const version = second.db.prepare('PRAGMA user_version').get().user_version
-    second.close()
-    assert.equal(version, 7, 'an older build must not stamp its own version over a newer one')
+    // A database from a newer build is refused outright, and the file keeps its
+    // version: stamping downwards would silently mislabel a file this build
+    // cannot read.
+    assert.throws(() => new Store(path), /newer than this build/)
+    const check = new DatabaseSync(path, { readOnly: true })
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 7)
+    check.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-// --- H4: the conclusion column on both tables ------------------------------
+// --- v3: only episodes carry a conclusion --------------------------------
 
-test('H4: a fresh database has a conclusion column on both tables', () => {
+test('v3: a fresh database has conclusion on episodes and not on memories', () => {
   withStore((store) => {
     const ep = store.db.prepare('PRAGMA table_info(episodes)').all().map((c) => c.name)
     const mem = store.db.prepare('PRAGMA table_info(memories)').all().map((c) => c.name)
     assert.ok(ep.includes('conclusion'), `episodes columns: ${ep.join(',')}`)
-    assert.ok(mem.includes('conclusion'), `memories columns: ${mem.join(',')}`)
-    const epType = store.db.prepare("SELECT type FROM pragma_table_info('episodes') WHERE name='conclusion'").get()
-    const memType = store.db.prepare("SELECT type FROM pragma_table_info('memories') WHERE name='conclusion'").get()
-    assert.equal(epType.type, 'TEXT')
-    assert.equal(memType.type, 'TEXT')
+    assert.equal(mem.includes('conclusion'), false, `memories must not have it: ${mem.join(',')}`)
+    const type = store.db.prepare("SELECT type FROM pragma_table_info('episodes') WHERE name='conclusion'").get()
+    assert.equal(type.type, 'TEXT')
   })
 })
 
-test('H4: conclusion is nullable so stock rows can leave it NULL', () => {
+test('v3: episodes.conclusion is nullable so stock rows keep NULL', () => {
   withStore((store) => {
-    for (const table of ['episodes', 'memories']) {
-      const info = store.db.prepare(`SELECT "notnull", dflt_value FROM pragma_table_info('${table}') WHERE name='conclusion'`).get()
-      assert.equal(info.notnull, 0, `${table}.conclusion must accept NULL`)
-      assert.equal(info.dflt_value, null, `${table}.conclusion has no default`)
-    }
+    const info = store.db
+      .prepare(`SELECT "notnull", dflt_value FROM pragma_table_info('episodes') WHERE name='conclusion'`)
+      .get()
+    assert.equal(info.notnull, 0, 'episodes.conclusion must accept NULL')
+    assert.equal(info.dflt_value, null)
   })
 })
 
-test('H4: a conclusion written through the store reads back', () => {
+test('v3: a conclusion written onto an episode reads back', () => {
   withStore((store) => {
-    store.insertMemory({
-      id: 'mem_h4', sessionId: 's1', turn: 1, project: 'p', cwd: '/p',
-      tsStart: 1, tsEnd: 2, title: 't', summary: '本回合：提交 abc1234', flow: [],
-      outcome: 'success', outcomeNote: '', tags: [], content: 'x', contentState: 'full',
-      conclusion: '提交 abc1234：feat: x', bytes: 10, contentBytes: 1,
-    })
-    assert.equal(store.getMemory('mem_h4').conclusion, '提交 abc1234：feat: x')
-
     store.insertEpisode({
-      id: 'ep_h4', createdAt: 2, trigger: 'explicit_save', sessionId: 's1', project: 'p',
+      id: 'ep_v3', createdAt: 2, trigger: 'explicit_save', sessionId: 's1', project: 'p',
       cwd: '/p', tsStart: 1, tsEnd: 2, title: 't', action: 'a', flow: [],
       outcome: 'success', outcomeNote: '', tags: [], memoryCount: 0,
       conclusion: '提交 deadbee：docs', bytes: 10,
     })
-    assert.equal(store.getEpisode('ep_h4').conclusion, '提交 deadbee：docs')
+    assert.equal(store.getEpisode('ep_v3').conclusion, '提交 deadbee：docs')
   })
 })
 
-test('H4: a row written without a conclusion stores NULL, not an empty string', () => {
+test('v3: an episode written without a conclusion stores NULL', () => {
+  withStore((store) => {
+    store.insertEpisode({
+      id: 'ep_null', createdAt: 2, trigger: 'explicit_save', sessionId: 's1', project: 'p',
+      cwd: '/p', tsStart: 1, tsEnd: 2, title: 't', action: 'a', flow: [],
+      outcome: 'success', outcomeNote: '', tags: [], memoryCount: 0, bytes: 10,
+    })
+    const raw = store.db.prepare('SELECT conclusion FROM episodes WHERE id = ?').get('ep_null')
+    assert.equal(raw.conclusion, null)
+    assert.equal(store.getEpisode('ep_null').conclusion, null)
+  })
+})
+
+test('v3: a memory object carries no conclusion at all', () => {
   withStore((store) => {
     store.insertMemory({
-      id: 'mem_null', sessionId: 's1', turn: 2, project: 'p', cwd: '/p',
+      id: 'mem_v3', sessionId: 's1', turn: 1, project: 'p', cwd: '/p',
       tsStart: 1, tsEnd: 2, title: 't', summary: 's', flow: [], outcome: 'success',
       outcomeNote: '', tags: [], content: 'x', contentState: 'full', bytes: 10, contentBytes: 1,
+      // A stale caller passing the field must not break the insert.
+      conclusion: 'should be ignored',
     })
-    const raw = store.db.prepare('SELECT conclusion FROM memories WHERE id = ?').get('mem_null')
-    assert.equal(raw.conclusion, null)
-    assert.equal(store.getMemory('mem_null').conclusion, null)
+    assert.equal('conclusion' in store.getMemory('mem_v3'), false)
+  })
+})
+
+// --- the version guard (P6.4) --------------------------------------------
+
+test('opening an older database is refused and the file is left untouched', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dshmem-schema-old-'))
+  const path = join(dir, 'old.db')
+  try {
+    // A v2-shaped database: memories still has the column.
+    const raw = new DatabaseSync(path)
+    raw.exec(`
+      CREATE TABLE memories (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn INTEGER, project TEXT, cwd TEXT,
+        ts_start INTEGER NOT NULL, ts_end INTEGER NOT NULL, title TEXT NOT NULL,
+        summary TEXT NOT NULL, flow TEXT, outcome TEXT NOT NULL, outcome_note TEXT, tags TEXT,
+        content TEXT, content_state TEXT NOT NULL DEFAULT 'full', trimmed_at INTEGER,
+        hits INTEGER NOT NULL DEFAULT 0, last_hit_at INTEGER, conclusion TEXT,
+        bytes INTEGER NOT NULL, content_bytes INTEGER NOT NULL DEFAULT 0, vec BLOB, vec_scale REAL
+      );
+      PRAGMA user_version = 2;
+    `)
+    raw.close()
+
+    assert.throws(() => new Store(path), /migrate-v3\.mjs/, 'must name the migration script')
+
+    const check = new DatabaseSync(path, { readOnly: true })
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 2, 'version must not move')
+    const cols = check.prepare('PRAGMA table_info(memories)').all().map((c) => c.name)
+    assert.ok(cols.includes('conclusion'), 'the old table must be untouched')
+    check.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('opening a brand-new path creates the current schema version', () => {
+  withStore((store, path) => {
+    const raw = new DatabaseSync(path, { readOnly: true })
+    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION)
+    raw.close()
+    assert.ok(store)
   })
 })

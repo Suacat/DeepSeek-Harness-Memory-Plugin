@@ -367,3 +367,90 @@ test('resume never overwrites a buffer that already holds events', () => {
     w.close()
   }
 })
+
+// --- N2/N5: the conclusion reaches episodes.conclusion, memories have none ---
+
+/** Persist one finished turn, then save explicitly with the given conclusion. */
+function saveWith(w, conclusion) {
+  const s = session(`h1b-${Math.random().toString(36).slice(2, 8)}`)
+  const start = Date.now() - 5000
+  for (const event of turn(1, start)) w.capture.observe(s, event)
+  const payload = {
+    title: '任务',
+    action: '做了点事',
+    flow: ['运行 make'],
+    outcome: 'success',
+    outcomeNote: '',
+    tags: [],
+    summary: '做了点事；结果：成功',
+  }
+  if (conclusion !== undefined) payload.conclusion = conclusion
+  const { episode } = w.capture.saveExplicit(s, payload)
+  return { episode, stored: w.store.getEpisode(episode.id), memory: w.store.allMemories()[0] }
+}
+
+test('N2: a conclusion passed to saveExplicit lands in episodes.conclusion', () => {
+  const w = world()
+  try {
+    const { stored } = saveWith(w, '提交 37b167a：删掉五级抽取')
+    assert.equal(stored.conclusion, '提交 37b167a：删掉五级抽取')
+  } finally {
+    w.close()
+  }
+})
+
+test('N2: an omitted conclusion leaves episodes.conclusion NULL', () => {
+  const w = world()
+  try {
+    const { stored } = saveWith(w, undefined)
+    assert.equal(stored.conclusion, null)
+    assert.notEqual(stored.conclusion, '', 'NULL, not an empty string')
+  } finally {
+    w.close()
+  }
+})
+
+test('N2: an empty conclusion is NULL too', () => {
+  const w = world()
+  try {
+    assert.equal(saveWith(w, '').stored.conclusion, null)
+  } finally {
+    w.close()
+  }
+})
+
+test('N5: a memory row never carries a conclusion, whatever the episode got', () => {
+  const w = world()
+  try {
+    const { memory } = saveWith(w, '提交 abc1234：只有 episode 该有')
+    assert.equal('conclusion' in memory, false, 'memories have no such field in v3')
+    const row = w.store.db.prepare('SELECT * FROM memories WHERE id = ?').get(memory.id)
+    assert.equal('conclusion' in row, false, 'and no such column')
+  } finally {
+    w.close()
+  }
+})
+
+test('N5: linking members later does not change an episode conclusion', () => {
+  const w = world()
+  try {
+    // Mid-turn save: the episode is created before any member exists.
+    const s = session('mid')
+    const start = Date.now() - 5000
+    const events = turn(1, start)
+    for (const event of events.slice(0, 4)) w.capture.observe(s, event)
+    const { episode } = w.capture.saveExplicit(s, {
+      title: '中途', action: '中途保存', flow: [], outcome: 'success', outcomeNote: '', tags: [],
+      summary: '中途保存', conclusion: 'AI 当场写下',
+    })
+    assert.equal(w.store.getEpisode(episode.id).conclusion, 'AI 当场写下')
+
+    // The turn finishes and the memory links back; with member summarisation
+    // gone (N5) the AI-written value must survive untouched.
+    w.capture.observe(s, events[4])
+    assert.equal(w.store.episodeMemoryIds(episode.id).length, 1, 'the member did link')
+    assert.equal(w.store.getEpisode(episode.id).conclusion, 'AI 当场写下')
+  } finally {
+    w.close()
+  }
+})

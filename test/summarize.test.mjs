@@ -39,20 +39,20 @@ function turnEvents({ user = '修复 pwsh 沙箱写不了的报错', command = '
   ]
 }
 
-test('summary opens with what the turn produced and still lists the operation flow', () => {
+test('summary is a process description that starts with the user text', () => {
   const summary = summarizeTurn(turnEvents())
   assert.equal(summary.title, '修复 pwsh 沙箱写不了的报错')
   assert.ok(summary.flow[0].startsWith('运行 Get-ChildItem'))
   assert.equal(summary.outcome, 'partial', 'a completed turn whose tool failed is partial, not success')
   assert.ok(summary.outcomeNote.includes('工具失败'))
-  // B2: the summary leads with what the turn produced, not the user's words.
-  // H4: the full conclusion moved to its own column, so the summary carries a
-  // short cue instead of the whole `结论：…` line.
-  assert.ok(summary.summary.startsWith('本回合：'), `got: ${summary.summary}`)
-  assert.equal(summary.summary.startsWith('结论：'), false, 'H4: no full conclusion in the summary')
-  assert.equal(summary.summary.includes('修复 pwsh 沙箱写不了的报错'), false, 'the user phrase no longer leads')
+  // N4: the summary describes the process only. The conclusion is the model's
+  // own text on the episode, so neither the old cue nor an extracted line may
+  // appear here.
+  assert.ok(summary.summary.startsWith('修复 pwsh 沙箱写不了的报错'), `got: ${summary.summary}`)
   assert.ok(summary.summary.includes('流程：'))
-  assert.ok(summary.conclusion, 'the extracted conclusion is kept separately too')
+  assert.equal(summary.summary.includes('结论：'), false, 'no extracted conclusion in the summary')
+  assert.equal(summary.summary.includes('本回合：'), false, 'the temporary H4 cue is gone too')
+  assert.equal('conclusion' in summary, false, 'summarizeTurn no longer returns a conclusion')
 })
 
 test('failed turn maps turn/end error into a note', () => {
@@ -109,18 +109,21 @@ test('B1: the title stays the first line of the user text, 40 chars', () => {
   assert.equal(summarizeTurn(turnEvents({ user: long })).title.length, 40)
 })
 
-test('B3: a turn that commits carries the hash in its summary and its conclusion', () => {
+test('a turn that commits does not have the hash mined into its summary', () => {
+  // N3: the extractor is gone, so a commit hash reaches a memory row only if the
+  // model wrote it into `conclusion` for the episode. The summary stays process.
   const summary = summarizeTurn(withResult('0\n[master abc1234] feat: 新增过滤器\n 2 files changed'))
-  assert.match(summary.summary, /提交 abc1234/, 'the hash is still visible in the summary')
-  assert.match(summary.summary, /feat: 新增过滤器/)
-  assert.equal(summary.conclusion, '提交 abc1234（master）：feat: 新增过滤器')
+  assert.equal(summary.summary.includes('abc1234'), false, 'no hash is extracted into the summary')
+  assert.equal('conclusion' in summary, false)
 })
 
-test('B4: a failed command shows the marker and an error fragment', () => {
+test('a failed command still records the failure through the outcome', () => {
   const summary = summarizeTurn(withResult('TypeError: cannot read x\n[exit code: 1]', { isError: true }))
-  assert.match(summary.summary, /失败：\[exit code: 1\]/)
-  assert.match(summary.summary, /TypeError/)
   assert.equal(summary.outcome, 'partial', 'a recovered failure is still partial per the existing rule')
+  assert.ok(summary.outcomeNote.includes('工具失败'))
+  // The error text is not mined into a conclusion; it surfaces through the
+  // outcome note instead.
+  assert.equal('conclusion' in summary, false)
 })
 
 test('B5: the summary never exceeds the existing 300-char budget', () => {
@@ -129,11 +132,10 @@ test('B5: the summary never exceeds the existing 300-char budget', () => {
   assert.ok(summary.summary.length <= 300, `got ${summary.summary.length}`)
 })
 
-test('B6: a turn with no tools keeps the old user-text summary', () => {
+test('a turn with no tools produces the user-text summary', () => {
   const events = turnEvents()
   events.splice(2, 2) // drop the tool call and its result
   const summary = summarizeTurn(events)
-  assert.equal(summary.conclusion, null, 'nothing to conclude')
-  assert.ok(summary.summary.startsWith('修复 pwsh 沙箱写不了的报错'), 'the old form is preserved')
-  assert.equal(summary.summary.startsWith('结论：'), false, 'B6 must not invent an empty conclusion')
+  assert.equal('conclusion' in summary, false)
+  assert.equal(summary.summary, '修复 pwsh 沙箱写不了的报错；结果：成功', 'exactly the user text plus the outcome')
 })

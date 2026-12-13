@@ -167,3 +167,20 @@ test('memory_note is registered alongside the four existing tools', () => {
     w.close()
   }
 })
+
+// --- N1: memory_save exposes a conclusion parameter ------------------------
+
+test('the memory_save schema declares an optional conclusion string', () => {
+  const w = world()
+  try {
+    const tool = w.tools.get('memory_save')
+    const prop = tool.parameters.properties.conclusion
+    assert.ok(prop, 'conclusion must be in the schema')
+    assert.equal(prop.type, 'string')
+    assert.equal(prop.description.length > 40, true, 'the description must explain when to write it')
+    assert.equal(prop.description.includes('200'), true, 'and how long it may be')
+    assert.equal(tool.parameters.required.includes('conclusion'), false, 'it is optional')
+  } finally {
+    w.close()
+  }
+})

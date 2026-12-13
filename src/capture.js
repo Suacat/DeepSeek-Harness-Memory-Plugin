@@ -12,6 +12,22 @@ function projectOf(cwd) {
   return basename(cwd.replace(/[\\/]+$/, '')) || null
 }
 
+/**
+ * Turn whatever a caller passed as `conclusion` into the stored value (N2).
+ *
+ * A missing value, an empty string, and whitespace all mean "the model did not
+ * write one" and store as `NULL`. Trimming here as well as in `tools.js` keeps
+ * the guarantee true for every other `saveExplicit()` caller.
+ *
+ * @param {unknown} value - raw `override.conclusion`.
+ * @returns {string|null} the trimmed text, or `null`.
+ */
+function normalizeConclusion(value) {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text === '' ? null : text
+}
+
 export class Capture {
   /**
    * @param {object} [options.logger] structured logger from `src/log.js`.
@@ -425,7 +441,9 @@ export class Capture {
     const summaryText = override?.summary ?? merged?.summary ?? action
     const tags = override?.tags ?? []
     // N5: the only source is what the model passed to `memory_save`.
-    const conclusion = override?.conclusion ?? null
+    // N2: empty or whitespace-only means NULL. `??` alone would let `''`
+    // through from a caller that did not trim first.
+    const conclusion = normalizeConclusion(override?.conclusion)
     const text = this.search.textOf({ title, action, flow, tags, project, conclusion })
     const { vec, vecScale } = this.search.encodeFor('episode', text)
     const bytes =

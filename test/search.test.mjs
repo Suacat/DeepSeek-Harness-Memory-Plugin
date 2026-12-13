@@ -282,55 +282,44 @@ test('D1: a memory with no episode at all is never deduped away', () => {
   }
 })
 
-// --- H4: conclusion participates in retrieval without being indexed twice ---
+// --- v3: only episodes carry a conclusion ---
 
-test('H4: a conclusion in its own column is searchable', () => {
+test('v3: an episode conclusion is searchable', () => {
   const w = world()
   try {
-    const row = addMemory(w, { id: 'mem_h4a', title: '普通标题', summary: '本回合：提交 abc1234', turn: 1 })
+    const row = addEpisode(w, { id: 'ep_v3', title: '普通标题', action: '本回合：运行', memoryIds: [] })
     row.conclusion = '提交 abc1234：修复独角兽向量编码'
-    // Re-index with the column populated, as capture does after H4.
-    w.search.add('memory', row)
-    const { memories } = w.search.recall({ query: '独角兽 向量编码', limit: 5, project: 'p' })
-    assert.ok(memories.some((hit) => hit.row.id === 'mem_h4a'), 'the conclusion text must be indexed')
+    w.search.add('episode', row)
+    const { episodes } = w.search.recall({ query: '独角兽 向量编码', limit: 5, project: 'p' })
+    assert.ok(episodes.some((hit) => hit.row.id === 'ep_v3'), 'the conclusion text must be indexed')
   } finally {
     w.close()
   }
 })
 
-test('H4: a summary that already opens with 结论： does not index the column again', () => {
+test('v3: a memory row has no conclusion, and its indexed text has no literal undefined', () => {
   const w = world()
   try {
-    // Pre-H4 shape: the whole conclusion lives inside the summary.
-    const summary = '结论：修复独角兽向量编码；流程：运行 → 修改；结果：成功'
-    const row = addMemory(w, { id: 'mem_h4b', title: '旧格式', summary, turn: 1 })
-    row.conclusion = '修复独角兽向量编码'
+    const row = addMemory(w, { id: 'mem_v3', title: '普通记录', summary: '运行 3 条命令；结果：成功', turn: 1 })
+    assert.equal('conclusion' in row, false, 'memories have no conclusion in v3')
     const text = w.search.textOf(row)
-    const occurrences = text.split('独角兽').length - 1
-    assert.equal(occurrences, 1, `the phrase must appear once in the indexed text, got ${occurrences}`)
+    assert.equal(text.includes('undefined'), false, `got: ${text}`)
+    assert.equal(text.includes('null'), false, `got: ${text}`)
+    assert.ok(text.includes('普通记录'))
   } finally {
     w.close()
   }
 })
 
-test('H4: a new-shape row indexes the column exactly once when the summary does not repeat it', () => {
+test('v3: textOf does not branch on the table — an empty conclusion is simply dropped', () => {
   const w = world()
   try {
-    const row = addMemory(w, { id: 'mem_h4c', title: '新格式', summary: '本回合：提交 abc1234；流程：运行；结果：成功', turn: 1 })
-    row.conclusion = '提交 abc1234：修复独角兽向量编码'
-    const text = w.search.textOf(row)
-    assert.equal(text.split('独角兽').length - 1, 1, 'indexed exactly once')
-  } finally {
-    w.close()
-  }
-})
-
-test('H4: a row with no conclusion indexes nothing extra', () => {
-  const w = world()
-  try {
-    const row = addMemory(w, { id: 'mem_h4d', title: '无结论', summary: '本回合：运行', turn: 1 })
-    assert.equal(w.search.conclusionExtra(row), '')
-    assert.equal(w.search.textOf(row).includes('null'), false)
+    const memoryLike = { title: 'T', summary: 'S', flow: [], tags: [], project: 'p' }
+    const episodeLike = { title: 'T', action: 'A', conclusion: 'C', flow: [], tags: [], project: 'p' }
+    assert.equal(w.search.textOf(memoryLike), ['T', 'S', 'p'].join('\n'))
+    assert.equal(w.search.textOf(episodeLike), ['T', 'A', 'C', 'p'].join('\n'))
+    // An explicit null behaves like a missing key.
+    assert.equal(w.search.textOf({ ...memoryLike, conclusion: null }), w.search.textOf(memoryLike))
   } finally {
     w.close()
   }
