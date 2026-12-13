@@ -7,13 +7,17 @@ import { DatabaseSync } from 'node:sqlite'
 export const HITS_MAX = 2147483647
 
 /**
- * Schema version this build writes. `2` drops the `idle_1h` / `session_end`
- * trigger values (C1/C2) and adds `conclusion` to both tables (H4); an
- * existing v1 database is rebuilt by `scripts/migrate-v2.mjs`, never silently
- * upgraded here. `2` has never shipped, so H4 rides on it instead of adding a
- * third version.
+ * Schema version this build writes.
+ *
+ * `2` dropped the `idle_1h` / `session_end` trigger values (C1/C2) and added
+ * `conclusion` to both tables. `3` removes `memories.conclusion`: a memory is a
+ * product of the turn and never carries a conclusion of its own (N7), so the
+ * only conclusion left is the one the model writes onto an episode (N5).
+ *
+ * An older database is upgraded by `scripts/migrate-v2.mjs` / `migrate-v3.mjs`,
+ * never silently here — see the constructor's version guard.
  */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS episodes (
@@ -64,7 +68,6 @@ CREATE TABLE IF NOT EXISTS memories (
   trimmed_at    INTEGER,
   hits          INTEGER NOT NULL DEFAULT 0,
   last_hit_at   INTEGER,
-  conclusion    TEXT,
   bytes         INTEGER NOT NULL,
   content_bytes INTEGER NOT NULL DEFAULT 0,
   vec           BLOB,
@@ -94,7 +97,7 @@ const EPISODE_COLUMNS = [
 const MEMORY_COLUMNS = [
   'id', 'session_id', 'turn', 'project', 'cwd', 'ts_start', 'ts_end', 'title',
   'summary', 'flow', 'outcome', 'outcome_note', 'tags', 'content',
-  'content_state', 'conclusion', 'bytes', 'content_bytes', 'vec', 'vec_scale',
+  'content_state', 'bytes', 'content_bytes', 'vec', 'vec_scale',
 ]
 
 function rowToEpisode(row) {
@@ -149,7 +152,6 @@ function rowToMemory(row) {
     trimmedAt: row.trimmed_at,
     hits: row.hits,
     lastHitAt: row.last_hit_at,
-    conclusion: row.conclusion ?? null,
     bytes: row.bytes,
     contentBytes: row.content_bytes,
     vec: row.vec,
@@ -170,7 +172,28 @@ export class Store {
     `)
     this.db.exec(SCHEMA)
     const version = this.db.prepare('PRAGMA user_version').get().user_version ?? 0
-    if (version < SCHEMA_VERSION) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+
+    // A brand-new file was just created at the current shape: stamp it and go.
+    if (version === 0) {
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+      return
+    }
+
+    // Any existing file is left exactly as it is. `CREATE TABLE IF NOT EXISTS`
+    // above did not touch it, so stamping a version here would mislabel the file
+    // and every later read would be wrong. `~\.dsh` databases are the user's.
+    this.db.close()
+    if (version < SCHEMA_VERSION) {
+      throw new Error(
+        `dsh-memory: this database is schema v${version}, but this build needs v${SCHEMA_VERSION}. ` +
+          `Run \`node scripts/migrate-v${SCHEMA_VERSION}.mjs --db <path>\` first ` +
+          `(it makes a backup; use --dry-run to preview). The file was not modified.`,
+      )
+    }
+    throw new Error(
+      `dsh-memory: this database is schema v${version}, newer than this build (v${SCHEMA_VERSION}). ` +
+        `Upgrade the plugin instead of rewriting the database. The file was not modified.`,
+    )
   }
 
   close() {
@@ -251,7 +274,7 @@ export class Store {
       memory.cwd ?? null, memory.tsStart, memory.tsEnd, memory.title, memory.summary,
       JSON.stringify(memory.flow ?? []), memory.outcome, memory.outcomeNote ?? null,
       JSON.stringify(memory.tags ?? []), memory.content ?? null,
-      memory.contentState ?? 'full', memory.conclusion ?? null,
+      memory.contentState ?? 'full',
       memory.bytes, memory.contentBytes ?? 0,
       memory.vec ?? null, memory.vecScale ?? null,
     ]
