@@ -164,6 +164,25 @@ export const SUMMARY_MAX_CHARS = 300
 const TRAILING_MAX_CHARS = 100
 
 /**
+ * Short cue kept inside `summary`; the full conclusion lives in its own column.
+ *
+ * Without any cue the summary would read `；流程：…；结果：成功` — it would never
+ * say what the turn produced, which is what B2 was for.
+ *
+ * The cue deliberately does **not** start with `结论：`. `Search.textOf()` skips
+ * the column whenever a summary opens that way (pre-H4 rows), so a new summary
+ * that opened that way would stop its own conclusion from being indexed.
+ */
+const LEAD_MAX_CHARS = 40
+const LEAD_PREFIX = '本回合：'
+
+function conclusionLead(conclusion) {
+  const body = String(conclusion?.summary ?? '').trim()
+  if (!body) return ''
+  return clip(`${LEAD_PREFIX}${body}`, LEAD_MAX_CHARS)
+}
+
+/**
  * Rule-based summary for one turn.
  *
  * B2: the summary opens with what the turn produced (a commit hash, a path, a
@@ -195,9 +214,14 @@ export function summarizeTurn(events) {
     ? `${clip(userText, 100)}${worked}${flowText}；结果：${outcomeLabel(outcome)}`
     : `执行 ${calls.length} 次工具调用${worked}${flowText}；结果：${outcomeLabel(outcome)}`
 
-  // B2: with evidence the summary leads with the conclusion. B6: without it the
-  // old user-text summary is kept byte-for-byte. B5: the total stays at 300.
-  const body = line ? `${line}${trailing}` : legacy
+  // H4: the conclusion now has its own column, so it is kept **out** of the
+  // summary. Indexing it in both places would count the same words twice: on
+  // real text that duplicated 32% of the tokens.
+  // B2 still holds — the summary is built from what the turn produced (path,
+  // failure, outcome) rather than from the user's own words, and B6 still keeps
+  // the old form when there is no evidence at all. B5 keeps the 300 cap.
+  const lead = conclusionLead(conclusion)
+  const body = lead ? `${lead}${trailing}` : legacy
   const summary = clip(body, SUMMARY_MAX_CHARS)
   const action = clip(body, 200)
 
@@ -241,6 +265,9 @@ export function mergeEpisode(rows) {
     flow,
     outcome: status,
     outcomeNote: note,
+    // H4: an episode whose turns committed something keeps the first such
+    // conclusion; the per-turn text is already in `action`/`flow`.
+    conclusion: [...rows].reverse().find((row) => row.conclusion)?.conclusion ?? null,
     summary: clip(`${action}${flow.length ? `；流程：${flow.join(' → ')}` : ''}；结果：${outcomeLabel({ status, note })}`, 300),
   }
 }

@@ -213,6 +213,7 @@ export class Capture {
     const text = this.search.textOf({
       title: summary.title,
       summary: summary.summary,
+      conclusion: summary.conclusion,
       flow: summary.flow,
       tags: summary.tags,
       project: state.project,
@@ -221,6 +222,7 @@ export class Capture {
     const bytes =
       Buffer.byteLength(summary.summary, 'utf8') +
       Buffer.byteLength(summary.title, 'utf8') +
+      Buffer.byteLength(summary.conclusion ?? '', 'utf8') +
       this.config.embedDims +
       256
 
@@ -234,6 +236,7 @@ export class Capture {
       tsEnd: endedAt,
       title: capped.truncated ? `${summary.title}（已截断）` : summary.title,
       summary: summary.summary,
+      conclusion: summary.conclusion ?? null,
       flow: summary.flow,
       outcome: summary.outcome,
       outcomeNote: summary.outcomeNote,
@@ -424,10 +427,15 @@ export class Capture {
     const outcomeNote = override?.outcomeNote ?? merged?.outcomeNote ?? ''
     const summaryText = override?.summary ?? merged?.summary ?? action
     const tags = override?.tags ?? []
-    const text = this.search.textOf({ title, action, flow, tags, project })
+    const conclusion = override?.conclusion ?? merged?.conclusion ?? null
+    const text = this.search.textOf({ title, action, flow, tags, project, conclusion })
     const { vec, vecScale } = this.search.encodeFor('episode', text)
     const bytes =
-      Buffer.byteLength(summaryText, 'utf8') + Buffer.byteLength(title, 'utf8') + this.config.embedDims + 256
+      Buffer.byteLength(summaryText, 'utf8') +
+      Buffer.byteLength(title, 'utf8') +
+      Buffer.byteLength(conclusion ?? '', 'utf8') +
+      this.config.embedDims +
+      256
     const now = Date.now()
 
     const episode = {
@@ -446,6 +454,7 @@ export class Capture {
       outcome,
       outcomeNote,
       tags,
+      conclusion,
       memoryCount: rows?.length ?? 0,
       bytes,
       addedBytes: bytes,

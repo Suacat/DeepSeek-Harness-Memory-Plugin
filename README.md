@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 200 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 208 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -229,7 +229,7 @@
   icon.svg              图标
   scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       16 个测试文件、200 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       16 个测试文件、208 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -277,6 +277,8 @@
 
 `src/db.js` 的 `SCHEMA_VERSION` 当前为 **2**：`episodes.trigger` 的 CHECK 只有三值（`explicit_save` / `context_pressure` / `max_tokens`），空库从零建出来就是新结构。
 
+**v2 还包含 H4 的 `conclusion` 列**：`episodes` 与 `memories` 两表都有 `conclusion TEXT`（可空）。v2 从未上线，所以这一列直接并入 v2，没有再升到 v3。
+
 v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建脚本。**先在副本上验，再对真库执行**：
 
 ```powershell
@@ -286,7 +288,16 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 & $node scripts\migrate-v2.mjs --db tmp\db\engram.db
 ```
 
-脚本做的是重建表（SQLite 改不了已有 CHECK）：旧 `idle_1h` / `session_end` 行**不删**，改映射成 `explicit_save`，原值写进 `trigger_note`（`（旧自动结段：idle_1h）…`）以便溯源。带事务、迁移前后校验、可重复执行（已迁移则跳过）。**运行库请先停插件再执行**，回滚方式是用 `<dir>\backup\` 下的备份整体覆盖。
+**两张表走两条路径**：
+
+| 表 | 做法 | 原因 |
+|---|---|---|
+| `episodes` | **重建**（12 步） | SQLite 改不了已有 CHECK；顺带加 `conclusion` |
+| `memories` | **`ALTER TABLE ADD COLUMN`** | 没有 CHECK 要改，只加一列；不做多余的整表重建，少一次出错机会 |
+
+旧 `idle_1h` / `session_end` 行**不删**，改映射成 `explicit_save`，原值写进 `trigger_note`（`（旧自动结段：idle_1h）…`）以便溯源——迁移后会逐类核对带标记的行数必须等于迁移前的条数，对不上就判失败。
+
+带事务、迁移前后校验、可重复执行（已迁移则跳过）。**运行库请先停插件再执行**，回滚方式是用 `<dir>\backup\` 下的备份整体覆盖。
 
 ### 3.4 配置来源
 
@@ -386,7 +397,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 200）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 12 / summarize 11 / tools 6 / vector 6 / db-schema 7 / log 16 / empty-episode 10 / filter 16 / conclude 25 / block 17 / note-tool 23。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 208）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 16 / summarize 11 / tools 6 / vector 6 / db-schema 11 / log 16 / empty-episode 10 / filter 16 / conclude 25 / block 17 / note-tool 23。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -604,3 +615,33 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 |---|---|
 | 一次任务做了什么、什么结果 | `memory_save`（进库，可检索、会被淘汰） |
 | 长期要人随时改的偏好、约定、环境坑 | `memory_note`（记忆区，人可编辑、不会被淘汰） |
+
+---
+
+## 12. 结论存在哪（H4）
+
+每条 memory / episode 都有一个独立的 `conclusion` 列，存这一回合「产出了什么」——提交号、改动的路径、失败原因，或助手那句收尾话。
+
+### 12.1 和 summary 是什么关系
+
+| | `conclusion` 列 | `summary` 列 |
+|---|---|---|
+| 内容 | 完整结论，≤200 字 | 一行提要：`本回合：<结论开头>；流程：…；结果：…` |
+| 用途 | 结构化的结论，将来可按它筛选/展示 | 列表里给人看的一行 |
+| 长度 | 200 | 300（总长不变） |
+
+**summary 里不再有完整结论**，只保留开头一截作提要。这样同一段文字不会在两处各存一份。
+
+### 12.2 为什么不让 summary 带完整结论
+
+两处都存会让检索**把同一段话索引两次**：词法分数和向量权重都会翻倍，把「结论恰好匹配」的条目不公平地顶上去。在真实文本上量过，重复率约 **32%**。
+
+### 12.3 老数据怎么办
+
+H4 之前写入的行（以及更早版本拼出来的 summary）summary 可能以 `结论：` 开头、整段结论都在 summary 里。这类行 `conclusion` 为 `NULL`，**检索时直接吃 summary 里的文本**。
+
+`search.js` 的 `textOf()` 会自动判断：summary 以 `结论：` 开头或已经包含结论原文时，**不再**把 `conclusion` 列拼进索引。所以老的、新的两种数据都不会重复索引，也不需要回填。
+
+### 12.4 迁移
+
+`conclusion` 列由 `scripts/migrate-v2.mjs` 一次性加到老库上（见 §4.3）。**脚本已就绪但尚未执行**，运行库目前仍是 v1 结构。

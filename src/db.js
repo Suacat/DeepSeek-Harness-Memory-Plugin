@@ -8,8 +8,10 @@ export const HITS_MAX = 2147483647
 
 /**
  * Schema version this build writes. `2` drops the `idle_1h` / `session_end`
- * trigger values (requirement C1/C2); an existing v1 database is rebuilt by
- * `scripts/migrate-v2.mjs`, never silently upgraded here.
+ * trigger values (C1/C2) and adds `conclusion` to both tables (H4); an
+ * existing v1 database is rebuilt by `scripts/migrate-v2.mjs`, never silently
+ * upgraded here. `2` has never shipped, so H4 rides on it instead of adding a
+ * third version.
  */
 export const SCHEMA_VERSION = 2
 
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS episodes (
   memory_count  INTEGER NOT NULL DEFAULT 0,
   hits          INTEGER NOT NULL DEFAULT 0,
   last_hit_at   INTEGER,
+  conclusion    TEXT,
   bytes         INTEGER NOT NULL,
   vec           BLOB,
   vec_scale     REAL
@@ -61,6 +64,7 @@ CREATE TABLE IF NOT EXISTS memories (
   trimmed_at    INTEGER,
   hits          INTEGER NOT NULL DEFAULT 0,
   last_hit_at   INTEGER,
+  conclusion    TEXT,
   bytes         INTEGER NOT NULL,
   content_bytes INTEGER NOT NULL DEFAULT 0,
   vec           BLOB,
@@ -85,12 +89,12 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 const EPISODE_COLUMNS = [
   'id', 'created_at', 'trigger', 'trigger_note', 'session_id', 'project', 'cwd',
   'ts_start', 'ts_end', 'title', 'action', 'flow', 'outcome', 'outcome_note',
-  'tags', 'memory_count', 'bytes', 'vec', 'vec_scale',
+  'tags', 'memory_count', 'conclusion', 'bytes', 'vec', 'vec_scale',
 ]
 const MEMORY_COLUMNS = [
   'id', 'session_id', 'turn', 'project', 'cwd', 'ts_start', 'ts_end', 'title',
   'summary', 'flow', 'outcome', 'outcome_note', 'tags', 'content',
-  'content_state', 'bytes', 'content_bytes', 'vec', 'vec_scale',
+  'content_state', 'conclusion', 'bytes', 'content_bytes', 'vec', 'vec_scale',
 ]
 
 function rowToEpisode(row) {
@@ -115,6 +119,7 @@ function rowToEpisode(row) {
     memoryCount: row.memory_count,
     hits: row.hits,
     lastHitAt: row.last_hit_at,
+    conclusion: row.conclusion ?? null,
     bytes: row.bytes,
     vec: row.vec,
     vecScale: row.vec_scale,
@@ -144,6 +149,7 @@ function rowToMemory(row) {
     trimmedAt: row.trimmed_at,
     hits: row.hits,
     lastHitAt: row.last_hit_at,
+    conclusion: row.conclusion ?? null,
     bytes: row.bytes,
     contentBytes: row.content_bytes,
     vec: row.vec,
@@ -231,6 +237,7 @@ export class Store {
       episode.tsStart, episode.tsEnd, episode.title, episode.action,
       JSON.stringify(episode.flow ?? []), episode.outcome, episode.outcomeNote ?? null,
       JSON.stringify(episode.tags ?? []), episode.memoryCount ?? 0,
+      episode.conclusion ?? null,
       episode.bytes, episode.vec ?? null, episode.vecScale ?? null,
     ]
     this.db
@@ -244,7 +251,8 @@ export class Store {
       memory.cwd ?? null, memory.tsStart, memory.tsEnd, memory.title, memory.summary,
       JSON.stringify(memory.flow ?? []), memory.outcome, memory.outcomeNote ?? null,
       JSON.stringify(memory.tags ?? []), memory.content ?? null,
-      memory.contentState ?? 'full', memory.bytes, memory.contentBytes ?? 0,
+      memory.contentState ?? 'full', memory.conclusion ?? null,
+      memory.bytes, memory.contentBytes ?? 0,
       memory.vec ?? null, memory.vecScale ?? null,
     ]
     this.db

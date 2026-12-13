@@ -9,6 +9,7 @@
  *   - `PRAGMA user_version` 1 → 2.
  *   - `conclusion TEXT` column is added to `episodes` (needed by H1/H4; the
  *     new-shape table in `src/db.js` must match this script exactly).
+ *   - `conclusion TEXT` column is added to `memories` (H4).
  *
  * Old rows are NOT deleted (C4). Their trigger is mapped:
  *   idle_1h | session_end → explicit_save
@@ -18,6 +19,14 @@
  * SQLite cannot ALTER a CHECK constraint, so the table is rebuilt following
  * the documented 12-step procedure. Anything that is not a clean, verified
  * migration rolls back and leaves `user_version` untouched.
+ *
+ * The two tables take different paths on purpose:
+ *   - `episodes` needs its CHECK replaced, so it is rebuilt (12 steps).
+ *   - `memories` only gains an optional column and has no CHECK to change, so
+ *     it takes the cheap `ALTER TABLE … ADD COLUMN`. Rebuilding a 769-row table
+ *     that does not need it would be pure risk: every rebuild step can lose data
+ *     if interrupted between DROP and RENAME.
+ * Both paths run inside the same transaction, so the result is all-or-nothing.
  *
  * Usage:
  *   node scripts/migrate-v2.mjs --db <path> [--dry-run] [--no-backup]
@@ -142,12 +151,36 @@ function triggerCounts(db) {
   return out
 }
 
+/**
+ * How many rows carry the migration marker for each legacy trigger.
+ *
+ * Counts, not just presence: a broken parameter binding can map the trigger
+ * (`idle_1h` → `explicit_save`) while leaving `trigger_note` unmarked, which
+ * loses the original value. The post-check compares these to the pre-migration
+ * counts row by row.
+ */
+function triggerNoteMarkers(db) {
+  const out = {}
+  for (const legacy of OLD_TRIGGERS) {
+    out[legacy] = db
+      .prepare("SELECT COUNT(*) AS n FROM episodes WHERE trigger_note LIKE ?")
+      .get(`%（旧自动结段：${legacy}）%`).n
+  }
+  return out
+}
+
 /** `user_version` as an integer (the driver returns an object). */
 function userVersion(db) {
   return db.prepare('PRAGMA user_version').get().user_version ?? 0
 }
 
-/** Already migrated? Three-value CHECK present and no legacy values left. */
+/**
+ * Already migrated?
+ *
+ * All four conditions must hold, so a database that somehow has the narrowed
+ * CHECK but still lacks `memories.conclusion` is **not** treated as done — the
+ * memories path is cheap and runs on its own.
+ */
 function isMigrated(db) {
   const sql = tableSql(db, 'episodes')
   if (!sql) return false
@@ -155,6 +188,8 @@ function isMigrated(db) {
     OLD_TRIGGERS.every((t) => !sql.includes(`'${t}'`))
   if (!narrowed) return false
   if (userVersion(db) < SCHEMA_VERSION) return false
+  if (!hasColumn(db, 'episodes', 'conclusion')) return false
+  if (existingTables(db).includes('memories') && !hasColumn(db, 'memories', 'conclusion')) return false
   const legacy = db
     .prepare(`SELECT COUNT(*) AS n FROM episodes WHERE trigger IN (${OLD_TRIGGERS.map(() => '?').join(',')})`)
     .get(...OLD_TRIGGERS).n
@@ -166,7 +201,11 @@ function rebuildEpisodes(db) {
   db.exec('DROP TABLE IF EXISTS episodes_new')
   db.exec(EPISODES_DDL_V2.replace('CREATE TABLE episodes', 'CREATE TABLE episodes_new'))
 
-  const mapped = ['trigger', ...OLD_TRIGGERS].map(() => '?').join(',')
+  // Exactly one placeholder per legacy trigger value. The previous form put the
+  // column name in this list too, so the SQL carried three placeholders while
+  // only two params were bound: `idle_1h` rows then matched the wrong value and
+  // silently kept an unmarked trigger_note.
+  const mapped = OLD_TRIGGERS.map(() => '?').join(',')
   const selectList = EPISODE_COLUMNS.map((column) => {
     if (column === 'trigger') {
       return `CASE WHEN trigger IN (${mapped}) THEN 'explicit_save' ELSE trigger END`
@@ -188,6 +227,20 @@ function rebuildEpisodes(db) {
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
 }
 
+/**
+ * Add `conclusion` to `memories`. Caller owns the transaction.
+ *
+ * `memories` has no CHECK to replace, so this is the cheap path — no rebuild,
+ * no row copy, no indexes to recreate. SQLite's ADD COLUMN is O(1) metadata.
+ *
+ * @returns {boolean} true when the column was added, false when it already existed.
+ */
+function addMemoriesConclusion(db) {
+  if (hasColumn(db, 'memories', 'conclusion')) return false
+  db.exec('ALTER TABLE memories ADD COLUMN conclusion TEXT')
+  return true
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2))
   if (opts.help || !opts.db) {
@@ -196,7 +249,8 @@ function main() {
         '  --dry-run     validate and report only; never writes\n' +
         '  --no-backup   skip the <dir>/backup/engram-<ts>.db copy (not recommended)\n' +
         `rebuilds episodes to schema v${SCHEMA_VERSION}: trigger CHECK narrowed to\n` +
-        `${NEW_TRIGGERS.join(', ')}; idle_1h/session_end rows mapped to explicit_save.`,
+        `${NEW_TRIGGERS.join(', ')}; idle_1h/session_end rows mapped to explicit_save.\n` +
+        'adds conclusion TEXT to episodes (by rebuild) and to memories (by ALTER TABLE).',
     )
     process.exit(opts.help ? 0 : 1)
   }
@@ -245,6 +299,7 @@ function main() {
       memories: existingTables(db).includes('memories') ? tableCount(db, 'memories') : null,
       links: existingTables(db).includes('episode_memory') ? tableCount(db, 'episode_memory') : null,
       triggers: triggerCounts(db),
+      triggerNoteMarkers: triggerNoteMarkers(db),
       sampleIds: sampleIds(db),
       fkViolations: foreignKeyViolations(db),
     }
@@ -255,11 +310,29 @@ function main() {
       note: 'these will map to explicit_save; trigger_note keeps the original value',
     })
 
-    const hasConclusion = hasColumn(db, 'episodes', 'conclusion')
-    step('preflight.conclusion_column', { present: hasConclusion })
+    const hasEpConclusion = hasColumn(db, 'episodes', 'conclusion')
+    const hasMemories = existingTables(db).includes('memories')
+    const hasMemConclusion = hasMemories ? hasColumn(db, 'memories', 'conclusion') : null
+    step('preflight.conclusion_column', {
+      episodes: hasEpConclusion,
+      memories: hasMemConclusion,
+      note: hasMemories ? null : 'no memories table — nothing to alter',
+    })
+
+    // Sample ids from both tables so the post-check proves rows survived, not
+    // just that the counts matched.
+    if (hasMemories) {
+      const memSample = db.prepare('SELECT id FROM memories ORDER BY ts_end, id LIMIT ?').all(10).map((r) => r.id)
+      before.memorySampleIds = memSample
+      step('preflight.memory_sample', { sampled: memSample.length })
+    }
 
     if (opts.dryRun) {
-      step('dry-run', { wouldRebuild: true, backupWouldGoTo: opts.backup ? backupPath(dbPath) : null })
+      step('dry-run', {
+        wouldRebuild: ['episodes'],
+        wouldAlter: hasMemories && !hasMemConclusion ? ['memories + conclusion TEXT'] : [],
+        backupWouldGoTo: opts.backup ? backupPath(dbPath) : null,
+      })
       report.result = 'dry-run-ok'
       return finish(db, report, opts)
     }
@@ -284,6 +357,13 @@ function main() {
       db.exec('BEGIN') // step 3
       step('BEGIN')
       rebuildEpisodes(db) // steps 4-9
+      // H4: same transaction, cheap path. A failure here rolls back the
+      // episodes rebuild too, so the database never lands half-migrated.
+      const addedMemColumn = addMemoriesConclusion(db)
+      step('memories.alter', {
+        added: addedMemColumn,
+        note: addedMemColumn ? 'ALTER TABLE memories ADD COLUMN conclusion TEXT' : 'already present',
+      })
       db.exec('COMMIT') // step 10
       committed = true
       step('COMMIT')
@@ -307,10 +387,19 @@ function main() {
       memories: before.memories === null ? null : tableCount(db, 'memories'),
       links: before.links === null ? null : tableCount(db, 'episode_memory'),
       triggers: triggerCounts(db),
+      triggerNoteMarkers: triggerNoteMarkers(db),
       sampleIds: sampleIds(db),
       fkViolations: foreignKeyViolations(db),
       integrity: integrityOk(db),
       userVersion: userVersion(db),
+      conclusionColumns: {
+        episodes: hasColumn(db, 'episodes', 'conclusion'),
+        memories: before.memories === null ? null : hasColumn(db, 'memories', 'conclusion'),
+      },
+      memorySampleIds:
+        before.memorySampleIds === undefined
+          ? undefined
+          : db.prepare('SELECT id FROM memories ORDER BY ts_end, id LIMIT ?').all(10).map((r) => r.id),
     }
     report.after = after
 
@@ -323,9 +412,24 @@ function main() {
     if (after.fkViolations !== 0) problems.push(`foreign_key_check ${after.fkViolations} violations`)
     if (!after.integrity) problems.push('integrity_check not ok')
     if (after.userVersion !== SCHEMA_VERSION) problems.push(`user_version ${after.userVersion}`)
-    if (JSON.stringify(after.sampleIds) !== JSON.stringify(before.sampleIds)) problems.push('sampled ids changed')
+    if (JSON.stringify(after.sampleIds) !== JSON.stringify(before.sampleIds)) problems.push('sampled episode ids changed')
+    if (
+      before.memorySampleIds !== undefined &&
+      JSON.stringify(after.memorySampleIds) !== JSON.stringify(before.memorySampleIds)
+    ) {
+      problems.push('sampled memory ids changed')
+    }
+    if (!after.conclusionColumns.episodes) problems.push('episodes.conclusion missing')
+    if (after.conclusionColumns.memories === false) problems.push('memories.conclusion missing')
     for (const legacy of OLD_TRIGGERS) {
       if (after.triggers[legacy]) problems.push(`legacy trigger ${legacy} still present`)
+    // C4: the original trigger value must survive in trigger_note. Comparing
+    // counts catches a binding bug that remaps the trigger but drops the marker.
+    const expectedMarker = before.triggers[legacy] ?? 0
+    const actualMarker = after.triggerNoteMarkers[legacy] ?? 0
+    if (actualMarker !== expectedMarker) {
+      problems.push(`${legacy}: ${expectedMarker} rows should carry the trigger_note marker, found ${actualMarker}`)
+    }
     }
 
     if (problems.length > 0) {
@@ -335,7 +439,12 @@ function main() {
       if (report.backup) console.error(`migrate-v2: restore with: copy "${report.backup}" over "${dbPath}"`)
       process.exit(1)
     }
-    step('post-check', { ok: true, userVersion: after.userVersion, triggers: after.triggers })
+    step('post-check', {
+      ok: true,
+      userVersion: after.userVersion,
+      triggers: after.triggers,
+      conclusionColumns: after.conclusionColumns,
+    })
     report.result = 'migrated'
     return finish(db, report, opts)
   } finally {

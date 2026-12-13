@@ -39,14 +39,17 @@ function turnEvents({ user = '修复 pwsh 沙箱写不了的报错', command = '
   ]
 }
 
-test('summary opens with the conclusion and still lists the operation flow', () => {
+test('summary opens with what the turn produced and still lists the operation flow', () => {
   const summary = summarizeTurn(turnEvents())
   assert.equal(summary.title, '修复 pwsh 沙箱写不了的报错')
   assert.ok(summary.flow[0].startsWith('运行 Get-ChildItem'))
   assert.equal(summary.outcome, 'partial', 'a completed turn whose tool failed is partial, not success')
   assert.ok(summary.outcomeNote.includes('工具失败'))
-  // B2/H1: the summary leads with 结论：, not with the user's own words.
-  assert.ok(summary.summary.startsWith('结论：'), `got: ${summary.summary}`)
+  // B2: the summary leads with what the turn produced, not the user's words.
+  // H4: the full conclusion moved to its own column, so the summary carries a
+  // short cue instead of the whole `结论：…` line.
+  assert.ok(summary.summary.startsWith('本回合：'), `got: ${summary.summary}`)
+  assert.equal(summary.summary.startsWith('结论：'), false, 'H4: no full conclusion in the summary')
   assert.equal(summary.summary.includes('修复 pwsh 沙箱写不了的报错'), false, 'the user phrase no longer leads')
   assert.ok(summary.summary.includes('流程：'))
   assert.ok(summary.conclusion, 'the extracted conclusion is kept separately too')
@@ -106,9 +109,9 @@ test('B1: the title stays the first line of the user text, 40 chars', () => {
   assert.equal(summarizeTurn(turnEvents({ user: long })).title.length, 40)
 })
 
-test('B3: a turn that commits carries the hash in its summary', () => {
+test('B3: a turn that commits carries the hash in its summary and its conclusion', () => {
   const summary = summarizeTurn(withResult('0\n[master abc1234] feat: 新增过滤器\n 2 files changed'))
-  assert.match(summary.summary, /结论：提交 abc1234/)
+  assert.match(summary.summary, /提交 abc1234/, 'the hash is still visible in the summary')
   assert.match(summary.summary, /feat: 新增过滤器/)
   assert.equal(summary.conclusion, '提交 abc1234（master）：feat: 新增过滤器')
 })

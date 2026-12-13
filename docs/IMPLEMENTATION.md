@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（16 个文件 / 200 条）
+### VI1 测试文件与用例（16 个文件 / 208 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -359,18 +359,18 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/evict.test.mjs` | 15 | 首写、α 缓存、`floor(α·N)`、两阶段、episode 级联、容量重算、保护期 5 条、审计字段、grace 0 |
 | `test/modules.test.mjs` | 5 | 模块可加载、config 夹紧、Config 与 DEFAULTS 防漂移、volatile 分组、默认数据目录 |
 | `test/rank.test.mjs` | 6 | BM25 中文两字、多词排序、allowed 集合、RRF、token 估算、预算至少 1 条 |
-| `test/search.test.mjs` | 7 | episodes 优先、memory 补位、limit 名额、project 含全局、索引不含原文、维度变更重编码、无关查询返回空 |
+| `test/search.test.mjs` | 16 | episodes 优先、memory 补位、limit 名额、project 含全局、索引不含原文、维度变更重编码、无关查询返回空；D1 四条去重边界；H4 结论可检索且不重复索引 |
 | `test/summarize.test.mjs` | 6 | 摘要结构、错误 → note、max-tokens/aborted、转录时间戳、capText、mergeEpisode |
 | `test/tools.test.mjs` | 3 | stats 保护期字段、非法 grace 回落、缺必填参数被拒 |
 | `test/vector.test.mjs` | 6 | 中文二元组、标识符拆分、hash 稳定、近义更近、量化保方向、空文本不出 NaN |
-| `test/db-schema.test.mjs` | 7 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写 |
+| `test/db-schema.test.mjs` | 11 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写；H4 两表都有可空 `conclusion`、写入可读回、不写时为 NULL |
 | `test/log.test.mjs` | 16 | K1 字段齐全、K2/K9 码表遍历、未知码不丢、K3 短标签、K7 跨日与 14 天清理、K6 降级与 60 秒限频、K8 环形缓冲与计数 |
 | `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
 | `test/filter.test.mjs` | 16 | A1 六类前缀各自命中真实样本、A3 正文提及/其它 source/非文本块不误伤、回合级「一条真话即保留」、A2 开关、过滤后不落库但有 `filtered_turn` |
 | `test/conclude.test.mjs` | 25 | B 组五级证据各自命中（提交括号/提交中文/路径/patch 头/退出码）、助手话作为证据、H1 前缀、H3 截断不吃前缀、helper 边界 |
 | `test/block.test.mjs` | 17 | L1 码点计数（emoji 算 1、不劈开代理对）、L1 原子写（无 tmp 残留、失败保留旧内容）、L2 空串删文件、L2 截断带上限说明、路径解析 |
 | `test/note-tool.test.mjs` | 23 | L2 read/write/append、空串清空、上限拒绝与边界、L5 子代理只读（读正常、写/追加被拒且文件不变）、参数错误三码、`defineTool` 形状、P3 每步现读 |
-| **合计** | **200** | 无 `describe`、无 `skip`、无 `only` |
+| **合计** | **208** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -997,3 +997,110 @@ orderResolved = 2900       ← 具名槽位解析成功
 | P3 不缓存 | 段回调每步读盘 | XIII.3 的真服务组装实验 |
 | P4 空文件空串 | `readBlock()` ENOENT → `''` | 「a file deleted outside the plugin reads as empty」 |
 | P5 读失败告警 | `BLOCK_READ_FAILED` | 「an unreadable path reads as empty and logs」 |
+
+---
+
+## XIV. 结论列与迁移（H4~H7）
+
+### XIV.1 设计决定：summary 不再携带完整结论
+
+**结论：采用「summary 只留提要 + conclusion 存全文 + 索引侧去重」的三段式，而且比方案建议的做得更彻底——新写入的 summary 连 `结论：` 前缀都不再带。**
+
+#### 量化依据
+
+用真实库的 200 条 summary 构造 B 组之后的写入形态，比较两种做法进索引的 token：
+
+| 做法 | 索引 token 数 | 重复 |
+|---|---|---|
+| summary 含完整结论 + 索引再拼 conclusion 列 | 15139 | **4864（32.13%）** |
+| summary 去结论 + 索引只拼列 | 约 10275 | 0 |
+
+32% 的重复不是小数目：`rank.js` 的 BM25 与 `vector.js` 的向量都会把这部分权重算两遍，结果是「结论里恰好含查询词」的条目被不公平地顶高。
+
+#### 为什么比方案更进一步
+
+方案建议「summary 保留 `结论：` 前缀，`textOf()` 里判断已带前缀就不补 conclusion」。按这个做会留下两个问题：
+
+1. **重复仍然存在**——新数据里结论既在 summary 又在列里，`textOf` 判断「summary 开头是 `结论：`」就跳过列，看似不重复，但 summary 本身的结论段仍占着索引权重，且 `conclusion` 列从此**在这类行上完全不参与索引**（判断会一直命中跳过分支）。
+2. **两个数据源长期并存**，以后想按列做结构化检索（比如按提交号筛选）会发现一半数据不在列里。
+
+所以改成：**新写入的 summary 只留一句 40 字的提要，全文进列**。提要的措辞是 `本回合：…`，**故意不用** `结论：` 开头——因为 `textOf()` 的跳过条件正是「summary 以 `结论：` 开头」，用同样的前缀会让新数据自己的结论不被索引。
+
+#### 兼容存量
+
+存量（H4 之前的行）summary 里没有 `结论：` 前缀（实测 769 条中 0 条有），所以它们走 `legacy` 分支，`conclusion` 为 `NULL`，索引只吃 summary——与 H4 之前完全一致。若将来确实出现带前缀的旧行，`textOf()` 的 `conclusionExtra()` 会识别并跳过列，避免重复。
+
+### XIV.2 两表两路径
+
+| 表 | 路径 | 理由 |
+|---|---|---|
+| `episodes` | **12 步重建** | SQLite 无法替换 CHECK；重建时顺带加 `conclusion TEXT` |
+| `memories` | **`ALTER TABLE ADD COLUMN`** | 没有 CHECK 要改，纯加列。769 行 × 22 列整表重建是**没有收益的额外风险**：DROP 与 RENAME 之间任何中断都可能丢数据 |
+
+两条路径在**同一个事务**里，所以结果要么全成、要么全不成。
+
+### XIV.3 迁移脚本实测（全部在 `tmp\h-verify\` 副本上）
+
+| 场景 | 结果 |
+|---|---|
+| dry-run | `code=0`、`result=dry-run-ok`、`wouldRebuild=[episodes]`、`wouldAlter=[memories + conclusion TEXT]`，**库文件一字节未变** |
+| 正式迁移 | `code=0`、`result=migrated`、`user_version 1→2` |
+| 条数 | episodes 252 / memories 769 / episode_memory 735 — **前后完全一致** |
+| 抽样 id | episodes 前 10、memories 前 10 — **前后完全一致** |
+| `integrity_check` | `ok → ok` |
+| `foreign_key_check` | `0 → 0` |
+| 两表列 | `episodes.conclusion` ✓、`memories.conclusion` ✓（memories 22→23 列） |
+| 旧 trigger | `{explicit_save:195, idle_1h:38, session_end:19}` → `{explicit_save:252}`；DDL 里已无 `idle_1h`/`session_end` |
+| **旧值溯源** | 38 + 19 = **57 条**全部带上 `（旧自动结段：<原值>）` 标记 |
+| 索引 | `idx_ep_created` / `idx_ep_hits` / `idx_ep_project` 三个都在 |
+| 新列取值 | `conclusion IS NOT NULL` 两表各 0 条（存量留 NULL） |
+| 备份 | `<dir>\backup\engram-<ts>.db` 及 `-wal`/`-shm` 都已落盘 |
+
+### XIV.4 幂等与回滚（H5 / H7）
+
+| 场景 | 结果 |
+|---|---|
+| **第二次跑** | `code=0`、`result=already-migrated`、跳过原因「already schema v2 with three-value trigger CHECK」；**数据与列结构完全不变** |
+| **事务中途中断**（模拟：建了 `episodes_new`、加了列，然后抛错回滚） | `rolledBack=true`；表只剩原四张（无 `episodes_new`）；**条数与列结构完全一致**；`integrity=ok`；`user_version` 仍是 1 |
+| **中断后再正常迁移** | `code=0`、`result=migrated`、`user_version=2`、两表都有 `conclusion`、条数与最初一致 |
+
+### XIV.5 迁移脚本里发现并修掉的一个真 bug
+
+**原脚本的 `trigger_note` 映射参数绑定错位。**
+
+```js
+const mapped = ['trigger', ...OLD_TRIGGERS].map(() => '?').join(',')  // ← 3 个占位符
+const params = [...OLD_TRIGGERS, ...OLD_TRIGGERS]                      // ← 4 个参数（2 处 CASE）
+```
+
+`mapped` 里多了列名 `trigger`，于是每处 `CASE WHEN trigger IN (?,?,?)` 有 3 个占位符，实际前 2 个被 `idle_1h` / `session_end` 填上、第 3 个被下一个参数顶掉，导致 **`trigger` 映射对了（38 条 idle_1h 确实变成了 explicit_save），但 `trigger_note` 的标记没写上**——38 条 idle_1h 的备注原样保留成「空闲 60 分钟」，丢了「（旧自动结段：idle_1h）」这层溯源信息。
+
+**这是在我第一次跑迁移实测时抓到的**：`trigger` 全部变成 `explicit_save`、条数一致、`integrity_check` 也是 ok，光看这些指标完全正常；是逐条对照 `trigger_note` 才发现的。
+
+修法与加固：
+
+1. `mapped` 改成 `OLD_TRIGGERS.map(() => '?').join(',')`，占位符数与参数数严格对应；
+2. **post-check 新增 `triggerNoteMarkers()` 计数校验**：每一类旧 trigger 带标记的行数必须**等于**迁移前的该类条数，否则判 `verification-failed` 并回滚。
+
+**负向验证**（`tmp\h-negative.mjs`）：把修复改回旧写法再跑一次，脚本正确拒绝：
+
+```
+exitCode: 1
+result: "verification-failed"
+problems: ["idle_1h: 38 rows should carry the trigger_note marker, found 0"]
+```
+
+说明这条校验不是摆设——它能抓住**「条数对、主键对、integrity 都对，但细节丢失」**这类最隐蔽的迁移错误。
+
+### XIV.6 H4~H7 需求对照
+
+| 需求 | 落点 | 验证 |
+|---|---|---|
+| H4 两表加 `conclusion` | `src/db.js` 建表语句 + `EPISODE_COLUMNS`/`MEMORY_COLUMNS` + 两个 insert | 「H4: a fresh database has a conclusion column on both tables」 |
+| H4 写入接列 | `capture.js` 的 memory/episode 构造 + `summarize.js` 的 `conclusion` 字段 | 「H4: a conclusion written through the store reads back」 |
+| H4 存量 NULL | insert 里 `?? null` | 「H4: a row written without a conclusion stores NULL」 |
+| H2 检索接列 | `search.js` 的 `textOf()` / `conclusionExtra()` | 「a conclusion in its own column is searchable」 |
+| H2 不重复索引 | `conclusionExtra()` 的三个跳过条件 | 「does not index the column again」「indexes exactly once」 |
+| H5 可重复执行 | `isMigrated()` 加两项列检查 | 「idempotent」实测 |
+| H6 顺序 | C 组先行（已合并），本步只补列 | — |
+| H7 备份与回滚 | `backupPath()` + 事务 + 中断实测 | XIV.3 / XIV.4 |

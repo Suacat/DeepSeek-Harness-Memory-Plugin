@@ -161,3 +161,61 @@ test('opening an existing database does not rewrite its schema version downward'
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// --- H4: the conclusion column on both tables ------------------------------
+
+test('H4: a fresh database has a conclusion column on both tables', () => {
+  withStore((store) => {
+    const ep = store.db.prepare('PRAGMA table_info(episodes)').all().map((c) => c.name)
+    const mem = store.db.prepare('PRAGMA table_info(memories)').all().map((c) => c.name)
+    assert.ok(ep.includes('conclusion'), `episodes columns: ${ep.join(',')}`)
+    assert.ok(mem.includes('conclusion'), `memories columns: ${mem.join(',')}`)
+    const epType = store.db.prepare("SELECT type FROM pragma_table_info('episodes') WHERE name='conclusion'").get()
+    const memType = store.db.prepare("SELECT type FROM pragma_table_info('memories') WHERE name='conclusion'").get()
+    assert.equal(epType.type, 'TEXT')
+    assert.equal(memType.type, 'TEXT')
+  })
+})
+
+test('H4: conclusion is nullable so stock rows can leave it NULL', () => {
+  withStore((store) => {
+    for (const table of ['episodes', 'memories']) {
+      const info = store.db.prepare(`SELECT "notnull", dflt_value FROM pragma_table_info('${table}') WHERE name='conclusion'`).get()
+      assert.equal(info.notnull, 0, `${table}.conclusion must accept NULL`)
+      assert.equal(info.dflt_value, null, `${table}.conclusion has no default`)
+    }
+  })
+})
+
+test('H4: a conclusion written through the store reads back', () => {
+  withStore((store) => {
+    store.insertMemory({
+      id: 'mem_h4', sessionId: 's1', turn: 1, project: 'p', cwd: '/p',
+      tsStart: 1, tsEnd: 2, title: 't', summary: '本回合：提交 abc1234', flow: [],
+      outcome: 'success', outcomeNote: '', tags: [], content: 'x', contentState: 'full',
+      conclusion: '提交 abc1234：feat: x', bytes: 10, contentBytes: 1,
+    })
+    assert.equal(store.getMemory('mem_h4').conclusion, '提交 abc1234：feat: x')
+
+    store.insertEpisode({
+      id: 'ep_h4', createdAt: 2, trigger: 'explicit_save', sessionId: 's1', project: 'p',
+      cwd: '/p', tsStart: 1, tsEnd: 2, title: 't', action: 'a', flow: [],
+      outcome: 'success', outcomeNote: '', tags: [], memoryCount: 0,
+      conclusion: '提交 deadbee：docs', bytes: 10,
+    })
+    assert.equal(store.getEpisode('ep_h4').conclusion, '提交 deadbee：docs')
+  })
+})
+
+test('H4: a row written without a conclusion stores NULL, not an empty string', () => {
+  withStore((store) => {
+    store.insertMemory({
+      id: 'mem_null', sessionId: 's1', turn: 2, project: 'p', cwd: '/p',
+      tsStart: 1, tsEnd: 2, title: 't', summary: 's', flow: [], outcome: 'success',
+      outcomeNote: '', tags: [], content: 'x', contentState: 'full', bytes: 10, contentBytes: 1,
+    })
+    const raw = store.db.prepare('SELECT conclusion FROM memories WHERE id = ?').get('mem_null')
+    assert.equal(raw.conclusion, null)
+    assert.equal(store.getMemory('mem_null').conclusion, null)
+  })
+})
