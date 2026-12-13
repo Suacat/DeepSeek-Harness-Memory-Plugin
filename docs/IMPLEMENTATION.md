@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（12 个文件 / 106 条）
+### VI1 测试文件与用例（13 个文件 / 122 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -366,7 +366,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/db-schema.test.mjs` | 7 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写 |
 | `test/log.test.mjs` | 16 | K1 字段齐全、K2/K9 码表遍历、未知码不丢、K3 短标签、K7 跨日与 14 天清理、K6 降级与 60 秒限频、K8 环形缓冲与计数 |
 | `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
-| **合计** | **106** | 无 `describe`、无 `skip`、无 `only` |
+| `test/filter.test.mjs` | 16 | A1 六类前缀各自命中真实样本、A3 正文提及/其它 source/非文本块不误伤、回合级「一条真话即保留」、A2 开关、过滤后不落库但有 `filtered_turn` |
+| **合计** | **122** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -626,3 +627,91 @@ closeEpisode()                    ← 自己先判 rows.length === 0 返回 null
 | J3 单点守卫 | 同上（见 IX.3 的调用关系） | 「the explicit-save guard refuses an empty session and logs EPISODE_EMPTY」 |
 | J4 有成员原文空仍建 | 只看 `rows.length` | 「a member whose transcript was recycled still produces an episode」 |
 | J5 历史不删 | 无迁移、无删除 | 本轮未改任何数据 |
+
+---
+
+## X. 采集过滤（A 组，`src/filter.js`）
+
+### X.1 六类前缀是怎么来的
+
+**不是照需求抄的，是从真实库快照聚类出来的。**
+
+步骤（脚本在 `tmp\a-cluster.mjs` / `tmp\a-prefix.mjs` / `tmp\a-firstline.mjs`，只读副本 `tmp\a-verify\engram.db`）：
+
+1. 取 `tmp\db\engram.db` 的副本，按 6 个线索词捞出噪声候选（167 条）；
+2. 按 `summary` 的前 12 / 20 / 30 字符聚类 → **正好 6 簇**（132 / 9 / 8 / 8 / 6 / 4）；
+3. 对每簇取「首行前 24 字符」的众数，确认每簇的首行是稳定的同一个开头；
+4. 把线索词换成**真正的首行前缀**。
+
+需求写「6 类」，**实测也是 6 类**，一对一对上了。
+
+| 序 | `id` | 首行前缀（大小写敏感） | 条数 | 真实样本（截断 80 字） |
+|---|---|---|---|---|
+| 1 | `subagent_notice` | `Background subagent` | 132 | `Background subagent checker-1 finished and will do no further work unless you se…` |
+| 2 | `time_sample` | `Time sampled while preparing turn` | 8 | `Time sampled while preparing turn 31, step 1: 2026-12-06T01:06:06+08:00[Asia/Sha…` |
+| 3 | `checkpoint` | `This is an automatically generated checkpoint` | 8 | `This is an automatically generated checkpoint condensing an earlier span of the …` |
+| 4 | `plan_switch` | `The user switched this session` | 9 | `The user switched this session to plan mode.；流程：run_code const ws = "C:\\Users\\…` |
+| 5 | `goal_round` | `<goal_round>` | 6 | `<goal_round> Objective: "来点哲学的问题" Round: 1/256 Continue working toward the objec…` |
+| 6 | `schedule_reminder` | `[SCHEDULE REMINDER BATCH]` | 4 | `[SCHEDULE REMINDER BATCH] This is a scheduled message from the user reminders_js…` |
+
+第 4 类原来只写 `The user switched this session to plan`。实测发现 DSH 还发**反方向**的 `The user switched this session back to the default mode.`——退出 plan 模式时同样会注入。所以前缀收窄到两句共有的 `The user switched this session`。
+
+### X.2 A3 的判定条件：`source.kind` 存在，`attachments` 不存在
+
+需求写「① 首行前缀 ② `source.kind === 'user'` 且没有 `attachments` ③ 整回合只有这一条」。查证结果：
+
+| 字段 | 存在性 | 依据 |
+|---|---|---|
+| `message.source.kind` | **存在**，取值含 `'user'` / `'plugin'` / `'system-prompt'` / `'ptc-mode'` / `'test'` | `scratch/dsh-src/packages/session/`（`catalog.spec.ts:34` `source: { kind: 'user' }`；`catalog.spec.ts:174` `{ kind: 'plugin', plugin: … }`；`:201` `{ kind: 'ptc-mode' }`；`edges.spec.ts:109` `{ kind: 'test' }`） |
+| `message.attachments` | **不存在**——`attachments` 是 Attachment *服务*（`readonly attachments?: { saveImage(...) }`），不是消息字段 | 全仓 `packages/**` grep `attachments??:` 只命中服务注入与 `conversation.ts:266` 的一个局部变量 |
+
+**实际判定条件（三条，全部满足才跳过）：**
+
+1. 有文本，且没有非文本内容块（图片/文件 → 视为真实输入）；
+2. 首行以六类前缀之一开头（区分大小写）；
+3. `source.kind` 缺失（视为 `user`），或等于该类登记的 `sourceKinds`（当前六类都是 `['user']`）。
+
+**第 ③ 条「整回合只有一条 user 消息」改了**：现在用的是「**整回合每一条 user 消息都命中注入**」。比原设计更稳——一个回合里既有时间采样又有真实用户消息时，原设计（只对「唯一一条」生效）会走另一条分支，而按「全部命中才跳过」自然就是「有一条真话就保留」。需求 A3 的用意（不误伤）两边等价，但「全部命中」对多注入的回合也能正确过滤。
+
+`attachments` 那条缺位替代为「**有非文本块就不算注入**」，效果等价（用户发图片时消息带非 text 块）。
+
+### X.3 过滤的位置与缓冲语义（A4）
+
+在 `finalize()` 里、`summarizeTurn(...)` **之前**判断（`src/capture.js`）：
+
+```
+finalize() → 已有 written 去重检查 → [A: classifyTurn 过滤] → 落 memory
+```
+
+命中时：记 `filtered_turn`（info），清 `state.events` / `state.episodes` / `state.pendingDetail`，**不写 memory、不写 journal**。
+
+**A4 的「journal 留痕」已于 2026-12-13 作废**：journal 本来就只在真建了 episode 时写，没有 episode 就没有要归档的段落。因此本组**没有改动 `writeJournal()`**，也没有改动 `src/journal.js`——`git diff` 里不出现 `writeJournal`。
+
+缓冲照样推进：`turn/start` 与 `turn/end` 事件都进 `state.events`，过滤只是「不在这一回合落库」，后半段对话的上下文不受影响（下一回合从空缓冲开始，跟不过滤时一样）。
+
+### X.4 开关（A2）
+
+`filterSystemInjection`，默认 `true`，三处齐全：`src/config.js` 的 `DEFAULTS` + `resolveConfig()`（`!== false` 归一）、`src/schema.js` 的 `Config`（`.volatile()`）、`client.js` 的 `FIELDS`（`kind: 'boolean'`）+ en/zh 文案。
+
+`false` 时 `finalize()` 整段跳过，行为与 A 组之前完全一致。
+
+### X.5 实测：命中率与误伤率
+
+在 `tmp\a-verify\engram.db` 上把每条 memory 的 summary 还原成「用户首段」再喂 `classifyMessage()`（脚本 `tmp\a-rate.mjs`）：
+
+| 指标 | 结果 |
+|---|---|
+| 噪声命中率 | **167 / 167 = 100%**，无漏 |
+| 各类命中 | `subagent_notice` 132 / `plan_switch` 9 / `time_sample` 8 / `checkpoint` 8 / `goal_round` 6 / `schedule_reminder` 4 |
+| 真实回合误伤 | **0 / 602** |
+
+> 第一次跑时 602 条里有 6 条报「`plan_switch` 误伤」，逐条查原文（`tmp\a-fp.mjs`）后确认它们**正是** `The user switched this session back to the default mode.` 的机器注入——属于第 4 类，被过滤是对的。把前缀从「…to plan」放宽到「…this session」后，这 6 条归入命中，误伤归零。
+
+### X.6 A 组需求对照
+
+| 需求 | 落点 | 验证 |
+|---|---|---|
+| A1 六类前缀直接不记 | `src/filter.js` 的 `SYSTEM_INJECTION_PREFIXES` + `classifyTurn()` | 六类各一条真实样本全部命中 |
+| A2 可配，默认开 | `filterSystemInjection` 三处 | 「the switch defaults to on」「=false restores the old behaviour」 |
+| A3 不误伤真话 | 首行 + `source.kind` + 非文本块 + 回合级「全部命中才跳过」 | 正文提及 / `plugin` 来源 / 带图片 三种都不误伤 |
+| A4 缓冲完整 | 过滤只跳过落库，不进 journal | 「the buffer advances after a filtered turn」 |

@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **12 文件 106 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **13 文件 122 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -229,7 +229,7 @@
   icon.svg              图标
   scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       12 个测试文件、106 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       13 个测试文件、122 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -315,7 +315,7 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION §I](docs/IMPLEMENTATION.md)。
 
-### 4.2 配置项（12 个）
+### 4.2 配置项（13 个）
 
 | 键 | 默认 | 取值范围（超出被夹紧，不报错） | 说明 |
 |---|---|---|---|
@@ -330,6 +330,7 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 | `detailMaxChars` | `24000` | ≥ 1000 | 单条 memory 原文上限（字符），超出按头 60% / 尾 40% 保留 |
 | `journalMaxBytes` | `1048576` | ≥ 65536 | journal 分片切换阈值（不计入 L）；单次追加可让分片略超 |
 | `includeSubagents` | `false` | 布尔 | 是否记录子代理会话；`false` 时自动采集与 `memory_save` 都跳过子代理 |
+| `filterSystemInjection` | `true` | 布尔 | 是否过滤整回合都是机器注入的回合（见 §9）；`false` 恢复旧行为（全收） |
 | `recencyBoost` | `0.15` | 0 – 1 | 时间衰减权重 |
 
 默认值原文 `src/config.js:6-20`，夹紧规则 `src/config.js:44-54`，字段定义与 volatile 标记 `src/schema.js:11-60`。
@@ -339,8 +340,8 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 
 ### 4.3 配置页与生效时机
 
-- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；10 个运行期字段是 volatile，`enabled` 与 `dataDir` 不是（`gapMinutes` 已在 C 组整体删除，见 §4.2 注）。
-- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（10 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
+- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile，`enabled` 与 `dataDir` 不是（`gapMinutes` 已在 C 组整体删除，见 §4.2 注）。
+- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（11 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
 - `enabled` 与 `dataDir` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
 - 默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs:38-44` 有一条用例校验两者不漂移。
@@ -467,3 +468,49 @@ Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
 ```
 
 更快的入口是 `memory_stats` 的 `recentErrors`（本次激活最近 5 条）与 `errorCounts`（按码计数）——不用打开文件就能判断要不要深查。
+
+---
+
+## 9. 采集过滤（A 组）
+
+DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话（子代理完成通知、每步时间采样、checkpoint 摘要、plan 模式切换、goal 轮次、定时提醒批次）。这些回合被当成记忆写进去就只是噪声——实测 741 条里 167 条（22.5%）。
+
+### 9.1 六类前缀（从真实库提取，不是拍脑袋写的）
+
+前缀取自 `tmp\db\engram.db` 的实测快照（769 memories，2026-12-13）：先把噪声按首行聚类，再逐类确认「这就是它每一行的首行」。
+
+| # | 前缀（**区分大小写，匹配首行开头**） | 类别 | 命中条数 |
+|---|---|---|---|
+| 1 | `Background subagent` | 子代理完成/停摆通知 | 132 |
+| 2 | `Time sampled while preparing turn` | 每步时间采样注入 | 8 |
+| 3 | `This is an automatically generated checkpoint` | checkpoint 摘要 | 8 |
+| 4 | `The user switched this session` | plan 模式切换（进入 **和** 退出两种措辞都覆盖） | 9 |
+| 5 | `<goal_round>` | goal 轮次注入 | 6 |
+| 6 | `[SCHEDULE REMINDER BATCH]` | 定时提醒批次 | 4 |
+| | | **合计** | **167** |
+
+### 9.2 什么情况才跳过
+
+**整回合**的每条 `user/message` 都是注入才跳过；只要有一条是真话，整个回合照常落库（保住上下文）。另外两条保护：
+
+- **`source.kind` 必须不是别的来源**：`plugin` / `system-prompt` / `ptc-mode` / `test` 这些来源的消息即使文本长得一样，也不算用户说的。
+- **带非文本内容块的**（图片、文件）一律当真话，不跳过。
+- 前缀只认**首行开头**：用户在正文里引用「Background subagent …」不会被误伤。
+
+跳过的回合**不进 memory、不进 episode**，但日志里有一条 `filtered_turn`（info），带 `rule`/`label`/`turn`/`user_messages`。缓冲照常推进，下一回合不受影响。
+
+### 9.3 怎么关
+
+配置项 `filterSystemInjection`（默认 `true`；配置页叫「过滤系统注入」）。设成 `false` 就恢复旧行为——机器注入回合也照常入库：
+
+```yaml
+- id: dsh-memory
+  config:
+    filterSystemInjection: false
+```
+
+改完要 `set_plugin false → true` 重载（§4.3）。
+
+### 9.4 实测效果
+
+用真实库快照回放（`tmp\a-verify\` 副本）：167 条噪声**全部命中**（167/167），602 条真实回合**误伤 0**。详见 [IMPLEMENTATION §X](docs/IMPLEMENTATION.md)。

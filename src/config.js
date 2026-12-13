@@ -15,6 +15,7 @@ export const DEFAULTS = {
   detailMaxChars: 24000,
   journalMaxBytes: 1024 * 1024,
   includeSubagents: false,
+  filterSystemInjection: true,
   recencyBoost: 0.15,
 }
 
@@ -49,6 +50,7 @@ export function resolveConfig(input = {}) {
     detailMaxChars: Math.max(1000, Math.floor(positive(merged.detailMaxChars, DEFAULTS.detailMaxChars))),
     journalMaxBytes: Math.max(65536, Math.floor(positive(merged.journalMaxBytes, DEFAULTS.journalMaxBytes))),
     includeSubagents: merged.includeSubagents === true,
+    filterSystemInjection: merged.filterSystemInjection !== false,
     recencyBoost: Math.min(1, Math.max(0, Number(merged.recencyBoost) || 0)),
   }
 }

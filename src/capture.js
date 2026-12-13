@@ -1,6 +1,7 @@
 /** Turns raw session events into timestamped memory rows and episodes. */
 
 import { basename } from 'node:path'
+import { classifyTurn } from './filter.js'
 import { newEpisodeId, newMemoryId } from './ids.js'
 import { capText, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
 
@@ -179,6 +180,29 @@ export class Capture {
       state.events = []
       state.episodes = []
       return
+    }
+
+    // A: drop turns whose every user message is a system injection. The buffer
+    // advances either way, so the next turn still sees a clean slate.
+    if (this.config.filterSystemInjection !== false) {
+      const verdict = classifyTurn(events)
+      if (verdict.filtered) {
+        this.logger?.info('filtered_turn', {
+          message: '跳过机器注入回合（整回合没有真实用户消息）',
+          sessionId: state.id,
+          turn,
+          project: state.project,
+          data: {
+            rule: verdict.rule,
+            label: verdict.label,
+            user_messages: verdict.userMessages,
+          },
+        })
+        state.events = []
+        state.episodes = []
+        state.pendingDetail = []
+        return
+      }
     }
 
     const summary = summarizeTurn(events)

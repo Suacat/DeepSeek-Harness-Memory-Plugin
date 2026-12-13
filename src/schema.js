@@ -49,6 +49,10 @@ export const Config = Schema.object({
     .default(DEFAULTS.includeSubagents)
     .description('Also record subagent turns.')
     .volatile(),
+  filterSystemInjection: Schema.boolean()
+    .default(DEFAULTS.filterSystemInjection)
+    .description('Skip turns whose user messages are all machine-injected system text.')
+    .volatile(),
   recencyBoost: Schema.number()
     .default(DEFAULTS.recencyBoost)
     .description('Weight of recency in hybrid recall ranking.')
