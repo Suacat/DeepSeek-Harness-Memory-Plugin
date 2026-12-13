@@ -1,7 +1,5 @@
 /** Deterministic, model-free summaries and timestamped transcripts. */
 
-import { concludeTurn, conclusionLine, mergeConclusions } from './conclude.js'
-
 const OUTCOME_RANK = { success: 0, partial: 1, failure: 2 }
 
 const FILE_TOOLS = new Set(['write', 'edit', 'edit_file', 'write_file', 'create_file', 'apply_patch'])
