@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 9 文件 74 条（最后一次实测 2026-12-09）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 10 文件 80 条（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -27,9 +27,11 @@
 | 回合结束（`turn/end`） | 1 条 `memories`（原文 + 规则摘要） | `src/capture.js:124-126` |
 | 回合开始且缓冲区非空（`turn/start`）——**中断/重载保底** | 同上 | `src/capture.js:116` |
 | 会话销毁（`session/disposed`）——**中断/重载保底** | 先补写进行中的回合，再结段 | `src/capture.js:149` |
-| 空闲满 `gapMinutes`（默认 60 分钟） | 1 条 `episodes`，`trigger=idle_1h` | `src/capture.js:163-197`、`:205-232` |
-| 上下文占用 ≥ `pressureRatio`（默认 0.8） | 同上，`trigger=context_pressure` | `src/capture.js:131-134` |
-| 回合以 `max-tokens` 结束 | 同上，`trigger=max_tokens` | `src/capture.js:127-129` |
+| 上下文占用 ≥ `pressureRatio`（默认 0.8） | 1 条 `episodes`，`trigger=context_pressure` | `src/capture.js:122-129` |
+| 回合以 `max-tokens` 结束 | 1 条 `episodes`，`trigger=max_tokens` | `src/capture.js:120-122` |
+
+**episode 只有两个自动来源（`context_pressure` / `max_tokens`）加一个显式来源（`explicit_save`）。**
+`idle_1h`（空闲 1 小时自动总结）与 `session_end`（会话销毁自动结段）已在 C 组移除，不再生成；库里已有的历史行不动（见 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) §II3 与迁移脚本 `scripts/migrate-v2.mjs`）。
 
 > **「中断/重载保底」是正式设计，不是 bug。** 结段（把缓冲里的回合落成 memory）有三条入口：正常路径是 `turn/end`；另外两条是保底——`turn/start` 到达时若缓冲非空（说明上一回合没收到 `turn/end`：中断、崩溃、进程被杀），以及 `session/disposed`。这样「半截回合」也能落盘，重载后不会凭空丢一段。
 >
@@ -173,7 +175,7 @@
 | `entries` / `episodes` / `memories` | 总条目数（= episodes + memories）及分表条目数 |
 | `bytes` / `capacity` | 已用字节（含 memory 原文部分）/ 配置的 L |
 | `capacityAtRecompute` | 缓存 α 时使用的 L；与 `capacity` 不一致说明 α 还没按新 L 重算 |
-| `recallTokenBudget` / `journalMaxBytes` / `gapMinutes` / `embedDims` | 本代进程实际生效的配置 |
+| `recallTokenBudget` / `journalMaxBytes` / `embedDims` | 本代进程实际生效的配置 |
 | `alpha` | **缓存的** α（`g_avg / L`），只在重算时刻或 L 变更时变化 |
 | `gAvg` | 缓存的平均新增字节数 |
 | `callsSinceAvg` | 距下次重算还差多少（已累计的调用数） |
@@ -204,7 +206,8 @@
   src/*.js              13 个模块（含 schema.js、prompt.js）
   locale/{en,zh}.json   Plugin Manager 里显示的名称与描述
   icon.svg              图标
-  test/*.test.mjs       9 个测试文件、74 条用例（只用于本地测试，Host 不加载）
+  scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
+  test/*.test.mjs       10 个测试文件、80 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -244,9 +247,24 @@
 ### 3.3 升级、重载与卸载
 
 - **改代码后**：只改 `projects\dsh-memory` 不会影响运行版。确认改动后把它显式同步到 `Documents\deepseek-harness-plugins\dsh-memory`（覆盖，不是 commit），再 `set_plugin { target: "include:dsh-memory", enabled: false }` → `true`。
-- **重载**：同一路径再 `install_bundle` 会返回 `already-installed`，用上面的行级开关重载即可；`apply()` 每次重载都会重建索引、重算 α、跑 resume 与 idle 重算。
+- **重载**：同一路径再 `install_bundle` 会返回 `already-installed`，用上面的行级开关重载即可；`apply()` 每次重载都会重建索引、重算 α、跑 resume（不再有空闲重算，见 §1）。
 - **改配置后**：同样需要重载或重启，再用 `memory_stats` 核对 `capacity`、`recallTokenBudget`、`journalMaxBytes`。
 - **卸载**：`remove_bundle { target: "@local/dsh-memory" }`；数据目录不会自动删除，需要手工删 `engram` 目录。
+
+#### 数据库结构版本与迁移
+
+`src/db.js` 的 `SCHEMA_VERSION` 当前为 **2**：`episodes.trigger` 的 CHECK 只有三值（`explicit_save` / `context_pressure` / `max_tokens`），空库从零建出来就是新结构。
+
+v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建脚本。**先在副本上验，再对真库执行**：
+
+```powershell
+# 1) 只校验不写：报告条数、旧 trigger 分布、备份将落到哪
+& $node scripts\migrate-v2.mjs --db tmp\db\engram.db --dry-run
+# 2) 确认无误后对副本真跑（会先在 <dir>\backup\ 下留一份备份）
+& $node scripts\migrate-v2.mjs --db tmp\db\engram.db
+```
+
+脚本做的是重建表（SQLite 改不了已有 CHECK）：旧 `idle_1h` / `session_end` 行**不删**，改映射成 `explicit_save`，原值写进 `trigger_note`（`（旧自动结段：idle_1h）…`）以便溯源。带事务、迁移前后校验、可重复执行（已迁移则跳过）。**运行库请先停插件再执行**，回滚方式是用 `<dir>\backup\` 下的备份整体覆盖。
 
 ### 3.4 配置来源
 
@@ -259,7 +277,6 @@
   config:
     capacityBytes: 1073741824
     evictGraceDays: 7
-    gapMinutes: 60
     recallTokenBudget: 5200
     journalMaxBytes: 1048576
 ```
@@ -276,7 +293,7 @@
 
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION §I](docs/IMPLEMENTATION.md)。
 
-### 4.2 配置项（13 个）
+### 4.2 配置项（12 个）
 
 | 键 | 默认 | 取值范围（超出被夹紧，不报错） | 说明 |
 |---|---|---|---|
@@ -284,7 +301,6 @@
 | `dataDir` | `''` | 字符串 | 空串按 §4.1 解析（`DSH_HOME/engram`） |
 | `capacityBytes` | `1073741824` | ≥ 1024 | **L**，默认 1 GiB |
 | `evictGraceDays` | `7` | 0 – 3650 | 淘汰保护期（天）；`0` = 关闭保护 |
-| `gapMinutes` | `60` | ≥ 0（0 关闭 idle 结段） | 空闲多久结段 |
 | `pressureRatio` | `0.8` | 0.05 – 1 | 上下文占用多少触发结段；依赖 Host 的 `tokenMeter`，取不到就不触发 |
 | `embedDims` | `384` | ≥ 32 | 向量维度；变更后激活时全量重编码 |
 | `recallLimit` | `5` | ≥ 1 | `memory_recall` 的默认条数（仍受工具侧 20 上限约束） |
@@ -296,10 +312,13 @@
 
 默认值原文 `src/config.js:6-20`，夹紧规则 `src/config.js:44-54`，字段定义与 volatile 标记 `src/schema.js:11-60`。
 
+> **`gapMinutes` 已废弃（需求 C6）**：它只服务于已删除的 `idle_1h` 自动总结，因此从 `DEFAULTS`、`Config`、配置页字段与 `memory_stats` 返回里一并删除。
+> 旧 profile 的 `cordis.patch.yml` 里仍写着 `gapMinutes: 60` 也**不会报错**——`resolveConfig()` 只取认识的键，未知键静默忽略；`Config` 也不再声明它。建议顺手删掉那一行。
+
 ### 4.3 配置页与生效时机
 
-- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile，`enabled` 与 `dataDir` 不是。
-- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（11 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
+- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；10 个运行期字段是 volatile，`enabled` 与 `dataDir` 不是（`gapMinutes` 已在 C 组整体删除，见 §4.2 注）。
+- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（10 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
 - `enabled` 与 `dataDir` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
 - 默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs:38-44` 有一条用例校验两者不漂移。
@@ -339,7 +358,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 74）：capture 16 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 80）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 

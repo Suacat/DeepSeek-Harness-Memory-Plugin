@@ -19,7 +19,6 @@ test('config resolution applies defaults and clamps bad values', () => {
   assert.equal(config.capacityBytes, 1024 * 1024 * 1024)
   assert.equal(config.recallTokenBudget, 5200)
   assert.equal(config.journalMaxBytes, 1024 * 1024)
-  assert.equal(config.gapMinutes, 60)
   assert.equal(config.embedDims, 384)
 
   const clamped = resolveConfig({ capacityBytes: 10, pressureRatio: 5, embedDims: 1, detailMaxChars: 1 })

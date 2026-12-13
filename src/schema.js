@@ -21,10 +21,6 @@ export const Config = Schema.object({
     .default(DEFAULTS.evictGraceDays)
     .description('Days a recent entry stays out of eviction candidates.')
     .volatile(),
-  gapMinutes: Schema.number()
-    .default(DEFAULTS.gapMinutes)
-    .description('Idle minutes that close the current episode.')
-    .volatile(),
   pressureRatio: Schema.number()
     .default(DEFAULTS.pressureRatio)
     .description('Context pressure ratio that triggers compaction.')

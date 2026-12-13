@@ -12,7 +12,7 @@ import { resolveConfig } from '../src/config.js'
 
 function world(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dshmem-capture-'))
-  const config = { ...resolveConfig({ gapMinutes: 0 }), ...overrides }
+  const config = { ...resolveConfig({}), ...overrides }
   const store = new Store(join(dir, 'engram.db'))
   const search = new Search(store, { dims: 384, recencyBoost: 0 })
   search.rebuild()
@@ -190,26 +190,45 @@ test('a failed memory write is retried instead of dropped', () => {
   }
 })
 
-test('an event after a long gap closes the idle segment first', () => {
-  const w = world({ gapMinutes: 60 })
+// --- C1: idle_1h and session_end auto-summaries were removed ---------------
+
+test('a long gap no longer closes an idle_1h segment', () => {
+  const w = world()
   try {
     const s = session()
     for (const event of turn(1, Date.now() - 9000000)) w.capture.observe(s, event)
-    assert.equal(w.store.counts().episodes, 0, 'nothing is due yet')
+    assert.equal(w.store.counts().episodes, 0, 'turn/end alone never builds an episode')
 
-    // pretend the process (or the laptop) slept for two hours
-    w.capture.stateOf('s1').lastEventAt = Date.now() - 7200000
+    // Two hours later a new turn starts: the old idle code built an idle_1h episode here.
     w.capture.observe(s, { type: 'turn/start', seq: 99, time: Date.now(), data: { turn: 2 } })
 
-    assert.equal(w.store.counts().episodes, 1)
-    assert.equal(w.store.allEpisodes()[0].trigger, 'idle_1h')
-    assert.equal(w.store.episodeMemoryIds(w.store.allEpisodes()[0].id).length, 1)
+    assert.equal(w.store.counts().memories, 1, 'only the closed turn is stored; nothing is lost')
+    assert.equal(w.store.counts().episodes, 0, 'no idle_1h episode is generated any more')
+    assert.ok(
+      w.store.allEpisodes().every((row) => row.trigger !== 'idle_1h'),
+      'idle_1h is never a trigger',
+    )
   } finally {
     w.close()
   }
 })
 
-test('activation closes a session that is already idle past the gap', () => {
+test('the idle scheduling machinery is gone from Capture', () => {
+  const w = world()
+  try {
+    for (const name of ['reconcileIdle', 'scheduleIdle', 'runIdleCheck', 'checkIdleGap', 'clearTimer']) {
+      assert.equal(typeof w.capture[name], 'undefined', `${name} must be deleted (C5)`)
+    }
+    assert.equal(w.capture.timers, undefined, 'the timer set is gone (C5)')
+    const state = w.capture.state(session())
+    assert.equal('timer' in state, false, 'per-session timer handle is gone (C5)')
+    assert.equal('lastEventAt' in state, false, 'idle bookkeeping field is gone (C5)')
+  } finally {
+    w.close()
+  }
+})
+
+test('activation does not sweep idle sessions into episodes', () => {
   const w = world()
   try {
     const s = session()
@@ -217,49 +236,11 @@ test('activation closes a session that is already idle past the gap', () => {
     for (const event of events) w.capture.observe(s, event)
     assert.equal(w.store.counts().episodes, 0)
 
-    const capture2 = new Capture({
-      store: w.store, writer: w.writer, search: w.search, journal: w.journal,
-      config: { ...w.config, gapMinutes: 0.001 }, pressureOf: () => null,
-    })
-    const live = { id: 's1', header: s.header, snapshotEvents: () => events }
-    assert.equal(capture2.reconcileIdle(live), true)
-    assert.equal(w.store.counts().episodes, 1)
-    assert.equal(w.store.allEpisodes()[0].trigger, 'idle_1h')
+    // A fresh Capture over the same store: the old code reconciled idle here.
+    const capture2 = w.newCapture()
+    assert.equal(typeof capture2.reconcileIdle, 'undefined')
+    assert.equal(w.store.counts().episodes, 0, 'activation adds no episode')
     capture2.disposeAll()
-  } finally {
-    w.close()
-  }
-})
-
-test('activation re-arms the timer when the session is not idle yet', () => {
-  const w = world()
-  try {
-    const s = session()
-    const events = turn(1, Date.now() - 1000)
-    for (const event of events) w.capture.observe(s, event)
-
-    const capture2 = new Capture({
-      store: w.store, writer: w.writer, search: w.search, journal: w.journal,
-      config: { ...w.config, gapMinutes: 60 }, pressureOf: () => null,
-    })
-    const live = { id: 's1', header: s.header, snapshotEvents: () => events }
-    assert.equal(capture2.reconcileIdle(live), false)
-    assert.equal(w.store.counts().episodes, 0, 'no episode while the gap has not elapsed')
-    assert.ok(capture2.stateOf('s1').timer, 'the idle timer is re-armed')
-    capture2.disposeAll()
-  } finally {
-    w.close()
-  }
-})
-
-test('an idle close failure is logged instead of thrown', () => {
-  const w = world({ gapMinutes: 0.001 })
-  try {
-    const s = session()
-    const state = w.capture.state(s)
-    state.lastEventAt = Date.now() - 60000
-    w.capture.closeEpisode = () => { throw new Error('boom') }
-    assert.doesNotThrow(() => w.capture.runIdleCheck(s, state, 1000))
   } finally {
     w.close()
   }
@@ -271,18 +252,17 @@ test('closing an episode journals the transcripts before writing the summary', (
     const s = session()
     for (const event of turn(1, Date.now() - 9000000)) w.capture.observe(s, event)
     const state = w.capture.stateOf('s1')
-    const episode = w.capture.closeEpisode(s, state, 'idle_1h', '空闲 60 分钟')
+    const episode = w.capture.closeEpisode(s, state, 'context_pressure', '上下文占用 85%')
 
     assert.ok(episode)
-    assert.equal(episode.trigger, 'idle_1h')
+    assert.equal(episode.trigger, 'context_pressure')
     assert.equal(w.store.episodeMemoryIds(episode.id).length, 1)
 
     const files = readdirSync(join(w.dir, 'journal'))
     assert.equal(files.length, 1)
     const text = readFileSync(join(w.dir, 'journal', files[0]), 'utf8')
-    assert.ok(text.includes('trigger=idle_1h'))
+    assert.ok(text.includes('trigger=context_pressure'))
     assert.ok(text.includes('工具 pwsh'))
-    assert.ok(text.indexOf('trigger=idle_1h') >= 0)
   } finally {
     w.close()
   }
@@ -293,23 +273,26 @@ test('a session with no pending memories creates no episode', () => {
   try {
     const s = session()
     const state = w.capture.state(s)
-    assert.equal(w.capture.closeEpisode(s, state, 'idle_1h', 'x'), null)
+    assert.equal(w.capture.closeEpisode(s, state, 'context_pressure', 'x'), null)
     assert.equal(w.store.counts().episodes, 0)
   } finally {
     w.close()
   }
 })
 
-test('disposing a session flushes the last turn and closes the episode', () => {
+// --- C7: dispose still flushes the half-finished turn, but builds no episode --
+
+test('disposing a session still flushes an unfinished turn but creates no episode', () => {
   const w = world()
   try {
     const s = session()
     const events = turn(7, Date.now() - 2000)
-    for (const event of events.slice(0, 4)) w.capture.observe(s, event)
+    for (const event of events.slice(0, 4)) w.capture.observe(s, event) // no turn/end yet
     w.capture.dispose(s)
-    assert.equal(w.store.counts().memories, 1)
-    assert.equal(w.store.counts().episodes, 1)
-    assert.equal(w.store.allEpisodes()[0].trigger, 'session_end')
+    assert.equal(w.store.counts().memories, 1, 'the unfinished turn is still persisted (C7)')
+    assert.equal(w.store.allEpisodes()[0]?.trigger === 'session_end', false, 'no session_end episode (C1)')
+    assert.equal(w.store.counts().episodes, 0, 'dispose builds no episode at all')
+    assert.equal(w.capture.stateOf('s1'), undefined, 'session state is released')
   } finally {
     w.close()
   }

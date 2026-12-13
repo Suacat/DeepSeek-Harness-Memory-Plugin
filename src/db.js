@@ -6,12 +6,19 @@ import { DatabaseSync } from 'node:sqlite'
 
 export const HITS_MAX = 2147483647
 
+/**
+ * Schema version this build writes. `2` drops the `idle_1h` / `session_end`
+ * trigger values (requirement C1/C2); an existing v1 database is rebuilt by
+ * `scripts/migrate-v2.mjs`, never silently upgraded here.
+ */
+export const SCHEMA_VERSION = 2
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS episodes (
   id            TEXT PRIMARY KEY,
   created_at    INTEGER NOT NULL,
   trigger       TEXT NOT NULL CHECK (trigger IN
-                  ('idle_1h','context_pressure','max_tokens','session_end','explicit_save')),
+                  ('explicit_save','context_pressure','max_tokens')),
   trigger_note  TEXT,
   session_id    TEXT,
   project       TEXT,
@@ -157,7 +164,7 @@ export class Store {
     `)
     this.db.exec(SCHEMA)
     const version = this.db.prepare('PRAGMA user_version').get().user_version ?? 0
-    if (version < 1) this.db.exec('PRAGMA user_version = 1')
+    if (version < SCHEMA_VERSION) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
   }
 
   close() {

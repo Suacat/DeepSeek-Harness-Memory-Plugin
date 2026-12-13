@@ -20,7 +20,6 @@ export class Capture {
     this.config = config
     this.pressureOf = pressureOf
     this.sessions = new Map()
-    this.timers = new Set()
   }
 
   state(session) {
@@ -31,12 +30,10 @@ export class Capture {
       project: projectOf(session.header?.cwd),
       cwd: session.header?.cwd ?? null,
       events: [],
-      lastEventAt: 0,
       episodes: [],
       pendingDetail: [],
       pending: [],
       written: new Set(),
-      timer: null,
     }
     this.sessions.set(session.id, state)
     return state
@@ -90,7 +87,6 @@ export class Capture {
     if (state.events.length > 0) return note('buffer-not-empty', { buffered: state.events.length })
 
     state.events = tail.length > MAX_BUFFER_EVENTS ? tail.slice(-MAX_BUFFER_EVENTS) : tail
-    state.lastEventAt = tail[tail.length - 1].time ?? Date.now()
 
     let attached = 0
     try {
@@ -111,7 +107,6 @@ export class Capture {
     if (this.skipsSubagent(session)) return
     const state = this.state(session)
     this.flushPending(state)
-    this.checkIdleGap(session, state)
 
     if (event.type === 'turn/start' && state.events.length > 0) this.finalize(session, state, true)
 
@@ -119,7 +114,6 @@ export class Capture {
     if (state.events.length > MAX_BUFFER_EVENTS) {
       state.events.splice(0, state.events.length - MAX_BUFFER_EVENTS)
     }
-    state.lastEventAt = event.time ?? Date.now()
 
     if (event.type !== 'turn/end') return
 
@@ -133,108 +127,27 @@ export class Capture {
         this.closeEpisode(session, state, 'context_pressure', `上下文占用 ${(pressure.ratio * 100).toFixed(0)}%`)
       }
     }
-    this.scheduleIdle(session, state)
   }
 
-  /** Session removed: flush the last turn and close the episode. */
+  /**
+   * Session removed: flush the last turn so a half-finished turn is not lost.
+   * Only the per-turn `memories` row is written here — no episode is created,
+   * because `idle_1h` / `session_end` auto-summaries are gone (requirement C1/C7).
+   */
   dispose(session) {
     const state = this.sessions.get(session.id)
     if (!state) return
     if (this.skipsSubagent(session)) {
-      this.clearTimer(state)
       this.sessions.delete(session.id)
       return
     }
     this.flushPending(state)
     this.finalize(session, state, true)
-    this.closeEpisode(session, state, 'session_end', '会话结束')
-    this.clearTimer(state)
     this.sessions.delete(session.id)
-  }
-
-  clearTimer(state) {
-    if (state.timer) {
-      clearTimeout(state.timer)
-      this.timers.delete(state.timer)
-      state.timer = null
-    }
-  }
-
-  scheduleIdle(session, state, delay) {
-    this.clearTimer(state)
-    const gap = this.config.gapMinutes * 60000
-    if (!(gap > 0)) return
-    const wait = Number.isFinite(delay) && delay > 0 ? delay : gap + 250
-    const timer = setTimeout(() => {
-      this.timers.delete(timer)
-      state.timer = null
-      this.runIdleCheck(session, state, gap)
-    }, wait)
-    timer.unref?.()
-    this.timers.add(timer)
-    state.timer = timer
-  }
-
-  runIdleCheck(session, state, gap) {
-    try {
-      if (Date.now() - state.lastEventAt < gap) return
-      this.closeEpisode(session, state, 'idle_1h', `空闲 ${this.config.gapMinutes} 分钟`)
-    } catch (error) {
-      log(`idle close failed: ${error?.message ?? error}`)
-    }
-  }
-
-  /** A new event can arrive after the process slept past the gap: close that segment first. */
-  checkIdleGap(session, state) {
-    const gap = this.config.gapMinutes * 60000
-    if (!(gap > 0) || !state.lastEventAt) return
-    if (Date.now() - state.lastEventAt < gap) return
-    try {
-      this.closeEpisode(session, state, 'idle_1h', `空闲 ${this.config.gapMinutes} 分钟`)
-    } catch (error) {
-      log(`idle catch-up failed: ${error?.message ?? error}`)
-    }
-  }
-
-  /**
-   * Re-derive idle from the session's own persisted event times. DSH keeps the
-   * `time` of every committed event, so a reload or restart can still tell how
-   * long the session has been quiet: close the segment now when the gap has
-   * already elapsed, otherwise re-arm the timer for the remaining time.
-   */
-  reconcileIdle(session) {
-    if (this.skipsSubagent(session)) return false
-    let events
-    try {
-      events = session.snapshotEvents?.() ?? []
-    } catch {
-      return false
-    }
-    if (!Array.isArray(events) || events.length === 0) return false
-
-    const state = this.state(session)
-    const last = events[events.length - 1]?.time
-    if (typeof last === 'number') state.lastEventAt = Math.max(state.lastEventAt, last)
-
-    const gap = this.config.gapMinutes * 60000
-    if (!(gap > 0)) return false
-    const idle = Date.now() - state.lastEventAt
-    if (idle < gap) {
-      this.scheduleIdle(session, state, gap - idle + 250)
-      return false
-    }
-    try {
-      return Boolean(this.closeEpisode(session, state, 'idle_1h', `空闲 ${this.config.gapMinutes} 分钟`))
-    } catch (error) {
-      log(`idle reconcile failed: ${error?.message ?? error}`)
-      return false
-    }
   }
 
   disposeAll() {
     for (const state of this.sessions.values()) this.flushPending(state)
-    for (const timer of this.timers) clearTimeout(timer)
-    this.timers.clear()
     this.sessions.clear()
   }
 
@@ -363,8 +276,7 @@ export class Capture {
 
   /** Summarize every memory of this session that no episode covers yet. */
   closeEpisode(session, state, trigger, note) {
-    const cutoff = trigger === 'idle_1h' ? Date.now() - this.config.gapMinutes * 60000 : Number.POSITIVE_INFINITY
-    const rows = this.store.unlinkedMemories(session.id, cutoff)
+    const rows = this.store.unlinkedMemories(session.id)
     if (rows.length === 0) return null
 
     const tsStart = rows[0].tsStart

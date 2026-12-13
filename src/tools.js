@@ -249,7 +249,6 @@ export function registerTools({ ctx, store, search, writer, capture, config }) {
         capacityAtRecompute: store.getMeta('capacity_bytes', null),
         recallTokenBudget: config.recallTokenBudget,
         journalMaxBytes: config.journalMaxBytes,
-        gapMinutes: config.gapMinutes,
         embedDims: config.embedDims,
         alpha,
         gAvg: store.getMeta('g_avg', 0),

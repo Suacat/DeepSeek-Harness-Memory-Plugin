@@ -15,7 +15,7 @@
 
 | 表 | 一行代表 | 关键约束 |
 |---|---|---|
-| `episodes` | 一次「总结触发」 | `trigger` 五值 CHECK（`idle_1h` / `context_pressure` / `max_tokens` / `session_end` / `explicit_save`）；`outcome` 三值 CHECK |
+| `episodes` | 一次「总结触发」 | `trigger` **三值** CHECK（`explicit_save` / `context_pressure` / `max_tokens`，`src/db.js:13-14`）；`outcome` 三值 CHECK |
 | `memories` | 一段原文 + 它的摘要 | `(session_id, turn)` 部分唯一索引；`content_state` 三态 CHECK（`full` / `trimmed` / `never`） |
 | `episode_memory` | 多对多关联 | 复合主键 `(episode_id, memory_id)`，双侧 `ON DELETE CASCADE` |
 | `meta` | 全局计数器 | `k TEXT PRIMARY KEY, v TEXT NOT NULL`，值按 JSON 存 |
@@ -70,9 +70,9 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 
 | 字段 | 算法 | 出处 |
 |---|---|---|
-| `episodes.bytes` | `byteLength(summary) + byteLength(title) + embedDims + 256` | `src/capture.js:443-444` |
-| `memories.bytes` | 同上（摘要 + 标题 + 向量 + 256 开销） | `src/capture.js:273-277` |
-| `memories.content_bytes` | `byteLength(capped.text)`，回收时归零 | `src/capture.js:264`、`src/db.js:396` |
+| `episodes.bytes` | `byteLength(summary) + byteLength(title) + embedDims + 256` | `src/capture.js:355-356` |
+| `memories.bytes` | 同上（摘要 + 标题 + 向量 + 256 开销） | `src/capture.js:186-190` |
+| `memories.content_bytes` | `byteLength(capped.text)`，回收时归零 | `src/capture.js:177`、`src/db.js:396` |
 | 写入时参与 `g_avg` 的量 | `row.addedBytes ?? row.bytes`；memory 的 `addedBytes = bytes + contentBytes` | `src/evict.js:47`、`src/capture.js:297` |
 | `memory_stats.bytes` | `SUM(episodes.bytes) + SUM(memories.bytes) + SUM(memories.content_bytes)`（三份分别求和） | `src/db.js:211-214` |
 | `entries` | `episodes 行数 + memories 行数` | `src/db.js:215` |
@@ -104,21 +104,26 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 
 > **设计对照**（原文见项目最初的 `OPERATIONS.md` §1「自动写入」表）：原文只写了「每个回合结束（`turn/end`）1 条 memories」一条入口 → **设计追认**：`turn/start`（缓冲非空）与 `dispose` 同样是正式结段入口，定位为「中断/重载保底」，代码保留不动。
 
-### II3 五个 episode 触发
+### II3 三个 episode 触发（C1：`idle_1h` / `session_end` 已移除）
 
 | trigger | 时机 | `trigger_note` | 出处 |
 |---|---|---|---|
-| `idle_1h` | 三处入口：① 定时器到点 ② 新事件到达前检查空档 ③ 插件激活时重算 | `空闲 N 分钟` | `:163-176`→`:178-185`；`:188-197`；`:205-232` |
-| `context_pressure` | `turn/end` 后 `pressure.ratio >= config.pressureRatio` | `上下文占用 N%` | `:131-134` |
-| `max_tokens` | `turn/end` 的 `data.reason.kind === 'max-tokens'` | `达到输出上限` | `:127-129` |
-| `session_end` | `session/disposed` | `会话结束` | `index.js:112-118` → `src/capture.js:150` |
-| `explicit_save` | 模型调用 `memory_save` | 传入的 `note` | `src/tools.js:105-113` → `src/capture.js:388-414` |
+| `explicit_save` | 模型调用 `memory_save`（**唯一显式来源**，C2） | 传入的 `note` | `src/tools.js:105-113` → `src/capture.js:472-498` |
+| `context_pressure` | `turn/end` 后 `pressure.ratio >= config.pressureRatio` | `上下文占用 N%` | `src/capture.js:122-126` |
+| `max_tokens` | `turn/end` 的 `data.reason.kind === 'max-tokens'` | `达到输出上限` | `src/capture.js:120-122` |
+
+**已删除的两个机器触发**（需求 C1/C5）：
+
+- `idle_1h`：原由 `scheduleIdle` / `runIdleCheck` / `checkIdleGap` / `reconcileIdle` 四条路径产生，连同 `Capture.timers` 集合、`disposeAll()` 里的 `clearTimeout`、`state.timer` / `state.lastEventAt` 一并删除，不留死代码。
+- `session_end`：原由 `dispose()` 里 `closeEpisode(..., 'session_end')` 产生，该调用已删。
+
+**保底落盘仍保留**（需求 C7）：`dispose()` 仍调用 `finalize(session, state, true)`，销毁前没等到 `turn/end` 的回合照样落一条 `memories`，只是不再建 `session_end` episode。
 
 **`context_pressure` 的依赖**：`pressureOf` 需要 Host 提供 `tokenMeter` 服务**且** session 有 `requestContext()?.contextWindow`，任一缺失直接返回 `null`，永不触发（`index.js:36-48`）。
 
-**`idle_1h` 的 cutoff**：只有 `idle_1h` 会给 `unlinkedMemories` 传 `cutoff = now - gapMinutes`，其余触发传 `Infinity`（`:366`）。
+**`closeEpisode` 的 cutoff 没了**：`closeEpisode()` 现在直接调 `store.unlinkedMemories(sessionId)`，不再传 `cutoff`（原来只有 `idle_1h` 会用 `now - gapMinutes` 截断）。
 
-**没有可总结的记忆就不建 episode**：`rows.length === 0` 直接返回 `null`（`:368`）。
+**没有可总结的记忆就不建 episode**：`rows.length === 0` 直接返回 `null`（`src/capture.js:257`），所以 `closeEpisode` 不会产出悬空或空壳（C3）。
 
 ### II4 摘要与原文
 
@@ -145,13 +150,13 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 
 **原文整体上限**：`capText(text, detailMaxChars)`（默认 24000 字符），超出按 **头 60% / 尾 40%** 保留并插入 `…（省略 N 字符）…`（`src/summarize.js:139-147`，调用点 `src/capture.js:263`）。被截断时 `title` 追加「（已截断）」（`src/capture.js:287`）。
 
-**`detail` 的落点**：`memory_save` 传入的 `detail` 先进 `state.pendingDetail`（`src/capture.js:356-359`），回合结束时拼成 `## 补充说明（memory_save）` 追加到原文末尾（`:262`），然后**一起**受 `detailMaxChars` 截断。`detail` 不进检索索引。
+**`detail` 的落点**：`memory_save` 传入的 `detail` 先进 `state.pendingDetail`（`src/capture.js:269-272`），回合结束时拼成 `## 补充说明（memory_save）` 追加到原文末尾（`:175`），然后**一起**受 `detailMaxChars` 截断。`detail` 不进检索索引。
 
 ### II5 子代理
 
 判定只有一条：`session?.header?.origin === 'subagent' && !config.includeSubagents`（`:49-51`）。
 
-作用在三处：`observe` 直接返回不采集（`:111`）、`resume` 记 `subagent` 后返回 false（`:67`）、`reconcileIdle` 返回 false（`:206`）、`saveExplicit` 返回 `{episode:null, memoryIds:[], skipped:'subagent'}`（`:389-391`）；`dispose` 清状态不落库（`:143-147`）。
+作用在四处：`observe` 直接返回不采集（`:91`）、`resume` 记 `subagent` 后返回 false（`:67`）、`saveExplicit` 返回 `{episode:null, memoryIds:[], skipped:'subagent'}`（`:283-285`）；`dispose` 清状态不落库（`:118-121`）。
 
 `memory_save` 在工具层更早一步就短路（`src/tools.js:77-87`），返回 `{ok:true, skipped:true, reason:'subagent', episodeId:null, memoryIds:[]}`，**不写任何行**。
 
@@ -168,9 +173,7 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 
 `resumeLog` 保存诊断：`{tag, reason, extra}`，最多 20 条（`:59-65`）。reason 取值：`subagent` / `snapshot-threw` / `no-snapshot` / `empty-snapshot` / `no-open-turn` / `no-turn-start` / `buffer-not-empty` / `ok`。`memory_stats.resume` 只回最后 3 条（`src/tools.js:264`），`log\plugin.log` 存的是**当次全量**（`index.js:92`）。
 
-**`reconcileIdle(session)`**（`:205-232`）：用会话事件最后一条的 `time` 重算空档——已超时就立刻补一条 `idle_1h`，未超时就按剩余时间重挂计时器。所以重启不会丢「该结的段」。
-
-**`checkIdleGap()`**（`:188-197`）：每个新事件进来先检查空档，跨过了就先补结段（进程睡眠/挂起的兜底）。
+**空闲相关的一律没了**（C5）：`reconcileIdle()` / `checkIdleGap()` / `scheduleIdle()` / `runIdleCheck()` 与 `state.lastEventAt` 全部删除，`index.js` 激活时也只跑 `resume()`（`index.js:62-74`）。空档不再需要「补结段」——因为不再有按空闲切段的逻辑，半截回合由 II2 的保底入口落盘。
 
 ### II7 写失败重试
 
@@ -312,8 +315,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 - 文件名：当天 `YYYY-MM-DD.md`；超阈值依次 `YYYY-MM-DD-2.md`、`-3.md`…（`src/journal.js:21-23`）。日期取**块起点**的本地日期（`:7-11`、`:26`）。
 - 分片规则：**写入前**看目标文件当前大小，`>= journalMaxBytes`（默认 1 MiB）就换下一个分片，最多到 `-999`（`:29`）。所以**单次追加可让当前分片略超阈值**——这是阈值不是硬上限。
 - 块格式：`## <起> – <止> · session <id> · <project|global> · trigger=<trigger>` + 正文 + `\n\n---\n\n`（`:34-36`）。
-- 写入时机：`closeEpisode` 与 `saveExplicit` **都先写 journal 再建 episode**（`src/capture.js:372` 早于 `:374`；`:398` 早于 `:400`）。
-- 正文内容：本段已落盘的 memory 原文；原文已回收时用 `## <title>\n（原文已回收）` 占位；`explicit_save` 额外把当前缓冲的转录接在后面（`src/capture.js:416-431`）。
+- 写入时机：`closeEpisode` 与 `saveExplicit` **都先写 journal 再建 episode**（`src/capture.js:284` 早于 `:286`；`:310` 早于 `:312`）。
+- 正文内容：本段已落盘的 memory 原文；原文已回收时用 `## <title>\n（原文已回收）` 占位；`explicit_save` 额外把当前缓冲的转录接在后面（`src/capture.js:328-343`）。
 - journal **不是读取接口**：`src/journal.js` 只有 `append`，没有任何回读代码路径。
 
 ### V2 三个落盘文件
@@ -328,19 +331,18 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 `plugin.log` 里记录的配置只有 5 个数值：`capacity`、`budget`、`journalMax`、`dims`、`gap`（`index.js:87-91`），不写数据路径、不写记忆正文。
 
-### V3 console 语句（9 处）
+### V3 console 语句（8 处）
 
 全部带 `[dsh-memory] ` 前缀，无结构化级别，无 `requestId` / `sessionId` 等 trace 字段：
 
 | 位置 | 级别 | 内容 |
 |---|---|---|
-| `index.js:71` | error | resume failed |
-| `index.js:76` | error | idle reconcile failed |
-| `index.js:80` | error | resume scan failed |
-| `index.js:108` | error | capture failed |
-| `index.js:116` | error | dispose failed |
-| `index.js:122` | log | `ready · db=… · entries=… · capacity=… · budget=… · journalMax=… · dims=… · gap=… · resumed=… · idle-closed=…` |
-| `src/capture.js:488` | error | 采集侧各分支的日志（写失败、重试、pending 剩余、journal 失败等） |
+| `index.js:70` | error | resume failed |
+| `index.js:74` | error | resume scan failed |
+| `index.js:101` | error | capture failed |
+| `index.js:109` | error | dispose failed |
+| `index.js:115` | log | `ready · db=… · entries=… · capacity=… · budget=… · journalMax=… · dims=… · resumed=…`（`gap=` 与 `idle-closed=` 已随 C1/C6 删除） |
+| `src/capture.js:400` | error | 采集侧各分支的日志（写失败、重试、pending 剩余、journal 失败等；`idle close failed` / `idle catch-up failed` / `idle reconcile failed` 三条随 C5 删除） |
 | `src/evict.js:39` | log | `capacity changed A -> B; alpha recomputed from cached g_avg` |
 | `src/search.js:75` | log | `reindexed N rows for dims=D in Xms` |
 
@@ -348,11 +350,11 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（9 个文件 / 74 条）
+### VI1 测试文件与用例（10 个文件 / 80 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
-| `test/capture.test.mjs` | 16 | 回合落盘、失败标记、save 关联、子代理两态、写失败重试、idle 三入口、journal 顺序、dispose、resume 三态 |
+| `test/capture.test.mjs` | 15 | 回合落盘、失败标记、save 关联、子代理两态、写失败重试、idle/session_end 已移除（C1/C5）、journal 顺序、dispose 保底落盘但不建 episode（C7）、resume 三态 |
 | `test/db.test.mjs` | 10 | 计数与字节、唯一约束、trim、级联、候选过滤与排序、`evictableCount`、hits 上限、meta 往返 |
 | `test/evict.test.mjs` | 15 | 首写、α 缓存、`floor(α·N)`、两阶段、episode 级联、容量重算、保护期 5 条、审计字段、grace 0 |
 | `test/modules.test.mjs` | 5 | 模块可加载、config 夹紧、Config 与 DEFAULTS 防漂移、volatile 分组、默认数据目录 |
@@ -361,7 +363,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/summarize.test.mjs` | 6 | 摘要结构、错误 → note、max-tokens/aborted、转录时间戳、capText、mergeEpisode |
 | `test/tools.test.mjs` | 3 | stats 保护期字段、非法 grace 回落、缺必填参数被拒 |
 | `test/vector.test.mjs` | 6 | 中文二元组、标识符拆分、hash 稳定、近义更近、量化保方向、空文本不出 NaN |
-| **合计** | **74** | 无 `describe`、无 `skip`、无 `only` |
+| `test/db-schema.test.mjs` | 7 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写 |
+| **合计** | **80** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -384,3 +387,37 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 6. **运行版是仓库外覆盖**：改完工作副本要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载，那里没有 git 历史。
 7. **`src/tools.js:25-29` 每次激活都注册 `tool:memory` 系统段**（文本在 `src/prompt.js:3-9`，order 900）。改提示词只需改 `src/prompt.js`。
 8. **`src/journal.js:14` 的 `maxBytes` 默认 512 MiB 是死值**：`index.js:28` 总是传 `config.journalMaxBytes`。
+
+---
+
+## VII. 需求编号对照（C 组）
+
+需求编号来自 [`2026-12-13-记忆质量更新需求.md`](../2026-12-13-记忆质量更新需求.md)，做法见 [`2026-12-13-更新方案.md`](../2026-12-13-更新方案.md) §2。
+
+| 需求 | 落在哪 | 怎么验 |
+|---|---|---|
+| C1 去掉 `idle_1h` / `session_end` | `src/capture.js`：`observe()` 不再调 `scheduleIdle`，`dispose()` 不再调 `closeEpisode(..., 'session_end')` | `test/capture.test.mjs`「a long gap no longer closes an idle_1h segment」「disposing a session … creates no episode」 |
+| C2 `memory_save` 成唯一显式来源 + 空库 CHECK 收窄 | `src/db.js:13-14`（三值）、`:7-14` 的 `SCHEMA_VERSION = 2` | `test/db-schema.test.mjs` 前三条 |
+| C3 不出现悬空 | `closeEpisode()` 在 `rows.length === 0` 时返回 `null`（`src/capture.js:280`），不建空壳 episode | `test/capture.test.mjs`「a session with no pending memories creates no episode」 |
+| C4 历史不动 | 迁移脚本不删行，只映射 trigger 值（见 §VII.1） | 迁移脚本前后条数一致 |
+| C5 删死代码 | 删 `scheduleIdle` / `runIdleCheck` / `checkIdleGap` / `reconcileIdle` / `clearTimer`、`Capture.timers`、`state.timer`、`state.lastEventAt`、`disposeAll()` 里的 `clearTimeout`、`index.js` 里三处 idle try/catch | `test/capture.test.mjs`「the idle scheduling machinery is gone from Capture」 |
+| C6 `gapMinutes` 全量删 | `src/config.js`（DEFAULTS + 夹紧）、`src/schema.js`（Config 字段）、`client.js`（FIELDS + en/zh 文案）、`index.js`（启动日志 `gap=`）、`src/tools.js`（`memory_stats.gapMinutes`） | `grep gapMinutes src\ index.js client.js` 为 0；`test/modules.test.mjs` 的 Config 防漂移断言仍过 |
+| C7 销毁保底仍落盘 | `dispose()` 保留 `finalize(session, state, true)` | `test/capture.test.mjs`「disposing a session still flushes an unfinished turn but creates no episode」 |
+
+### VII.1 迁移脚本 `scripts/migrate-v2.mjs`
+
+一次性脚本，**人工确认后才执行**，不挂在插件激活里。按方案 §11.1 的 12 步重建 `episodes`（SQLite 改不了已有 CHECK）：
+
+| 步骤 | 做什么 |
+|---|---|
+| 前置 | `integrity_check` 必须 ok，否则拒绝；`user_version` 比脚本新也拒绝 |
+| 幂等 | `sqlite_master` 里 `episodes` 已是三值 CHECK 且无旧值 → 报 `already-migrated` 直接退出 |
+| 备份 | 复制到 `<db 所在目录>\backup\engram-<YYYYMMDDHHmmss>.db`（含 `-wal`/`-shm`），路径打到 stdout；`--no-backup` 可跳过 |
+| 事务 | `PRAGMA foreign_keys=OFF` → `BEGIN` → 建 `episodes_new` → 拷数据 → `DROP` 旧表 → `RENAME` → 重建 3 个索引 → `user_version=2` → `COMMIT` |
+| 旧值映射 | `idle_1h` / `session_end` → `explicit_save`，`trigger_note = '（旧自动结段：'||trigger||'）'||COALESCE(trigger_note,'')` |
+| 后置校验 | 两表条数一致、10 个抽样 id 一致、`foreign_key_check` 0 violations、`integrity_check` ok、`user_version=2`、旧 trigger 归零；任一不过就报 `verification-failed` 并打印回滚命令 |
+| 收尾 | `finally` 里恢复 `PRAGMA foreign_keys = ON` |
+
+`--dry-run` 只跑前置校验与幂等判断，报告条数、旧 trigger 分布、备份路径，**不写任何东西**。
+
+新表结构与 `src/db.js` 的建表语句一致（含 `conclusion TEXT`，为 H 组预留）；`fresh.db` 从零建出来不走迁移，直接就是目标结构。

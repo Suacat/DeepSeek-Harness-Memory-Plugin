@@ -1,12 +1,12 @@
 # dsh-memory
 
-> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 9 文件 74 条（最后一次实测 2026-12-09，见 [代码对齐运行版](../../records/dsh-memory/evidence/2026-12-09-代码对齐运行版.txt)）。本轮只改文档，未重测。
+> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **10 文件 80 条**（2026-12-13 逐文件实测全绿）。**C 组已落地**（去掉 `idle_1h` / `session_end` 自动总结、`gapMinutes` 废弃、库结构升到 v2）；**运行版尚未同步本次代码**，运行库也还没迁移。
 > 一句话：本地记忆库插件。把每轮对话切成 episode，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的那个。
 
 ## 是什么
 
-四个模型可见工具：`memory_save`（记一条任务）/ `memory_recall`（先回摘要）/ `memory_open`（按 id 取原文）/ `memory_stats`（只读排查）。除模型显式调用外，回合结束会自动落一条 memory（`turn/start` 缓冲非空与会话销毁时也会强制结段，是**中断/重载保底**，见 [IMPLEMENTATION §II2](docs/IMPLEMENTATION.md)），空闲、上下文压力、输出上限、会话结束会各自动结一次 episode。**没有删除或修改接口**。
+四个模型可见工具：`memory_save`（记一条任务）/ `memory_recall`（先回摘要）/ `memory_open`（按 id 取原文）/ `memory_stats`（只读排查）。每个回合结束自动落一条 memory（`turn/start` 缓冲非空与会话销毁时也会强制落盘，是**中断/重载保底**，见 [IMPLEMENTATION §II2](docs/IMPLEMENTATION.md)）。episode 只剩三个来源：`explicit_save`（`memory_save`）、`context_pressure`、`max_tokens`——`idle_1h` 与 `session_end` 已在 C 组移除。**没有删除或修改接口**。
 
 ## 先看哪
 
@@ -27,12 +27,13 @@ cd projects\dsh-memory
 & $node test\rank.test.mjs                                    # 单文件；9 个文件逐个跑
 ```
 
-> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），74 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
+> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），80 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
 
 ## 现在到哪一步
 
 - 插件已装进 `desktop` profile，四个工具可用，配置页已验证。
-- 源码真实使用 `defineTool` 与 `Config`；9 个测试文件 74 条（capture 16 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6）。
+- 源码真实使用 `defineTool` 与 `Config`；10 个测试文件 80 条（capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7）。
+- **C 组已完成**：`idle_1h` / `session_end` 两个机器触发连同空闲计时器全部删除，`memory_save` 成为唯一显式来源；`gapMinutes` 从配置、配置页、`memory_stats` 全量移除；空库结构升到 `user_version=2`（三值 CHECK），迁移脚本 `scripts/migrate-v2.mjs` 已写好但**未对任何库执行**。
 - 当前状态以 [WORKSPACE.md](../../WORKSPACE.md) 的项目索引为准。
 
 ## 还差什么
@@ -40,14 +41,15 @@ cd projects\dsh-memory
 1. **保存后要重载才生效**：插件在激活时读一次配置，配置页保存（`client.js` 的 `controller.form.mutate`）只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。
 2. **peer 对齐要跟 DSH 升级一起看**：本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`；当前运行时是 `0.3.0-rc.1`，peer 范围覆盖得住；DSH 再升级时两处一起看，避免新运行时超出 peer 范围。
 3. **副本不会自动同步**：本目录改动不影响运行版；要更新运行版时，显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。
-4. **记忆区是需求、不是现状**：`memory_note` 工具与 `memory.md` 记忆区还没实现，需求见项目根的需求清单。
+4. **运行版与运行库都还没跟上**：代码只在工作副本；运行库仍是 v1 结构（五值 CHECK），要等代码同步 + 停插件后跑 `scripts/migrate-v2.mjs`。
+5. **其余组未开工**：K（日志系统）、J（子代理/空 episode）、A（采集过滤）、B（摘要抽结论）、D1（去重）、L（记忆区）都还是需求，见 [2026-12-13-记忆质量更新需求.md](2026-12-13-记忆质量更新需求.md)。
 
 ## 日志
 
-- **有没有**：有，但**不是统一日志系统**。三个落盘文件（`journal/`、`log/maintenance.jsonl`、`log/plugin.log`）+ 9 处 `[dsh-memory]` 开头的 `console` 输出。落盘代码见 `index.js:28`（journal）、`index.js:33`（maintenance.jsonl）、`index.js:83-97`（plugin.log）、`src/journal.js:36`；console 共 9 处（`index.js:71/76/80/108/116/122`、`src/capture.js:488`、`src/evict.js:39`、`src/search.js:75`）。
+- **有没有**：有，但**不是统一日志系统**。三个落盘文件（`journal/`、`log/maintenance.jsonl`、`log/plugin.log`）+ 8 处 `[dsh-memory]` 开头的 `console` 输出。落盘代码见 `index.js:28`（journal）、`index.js:33`（maintenance.jsonl）、`index.js:78-87`（plugin.log）、`src/journal.js:36`；console 共 8 处（`index.js:70/74/101/109/115`、`src/capture.js:400`、`src/evict.js:39`、`src/search.js:75`）。
 - **落盘位置与轮转**：都在数据目录下——`journal\YYYY-MM-DD[-N].md` 有分片阈值 `journalMaxBytes`（默认 1 MiB，`src/journal.js:21-32`，单次追加可略超）；`log\maintenance.jsonl`（`src/evict.js:140-146`）与 `log\plugin.log`（`index.js:83-97`）都是**只追加、不轮转、无大小上限**。
-- **级别与关键字段**：没有级别概念。`maintenance.jsonl` 是结构化 JSONL，每次 α 淘汰一行：`ts`、`alpha`、`gAvg`、`cutoff`、`n`、`eligible`、`planned`、`deleted`、`entries`（`src/evict.js:101-111`；字段语义见 [IMPLEMENTATION §IV4](docs/IMPLEMENTATION.md)）。`plugin.log` 每次激活一行：ISO 时间 + `config={capacity,budget,journalMax,dims,gap}` + `resume scanned=N idle-closed=N` + 当次 `resumeLog` 全量（`index.js:86-92`）。console 是纯文本前缀，**没有 `requestId` / `sessionId` 等 trace 字段**。
-- **脱敏**：插件不做脱敏。`plugin.log` 只写 5 个数值配置，不写数据路径、不写记忆正文（`index.js:87-91`）；改 console 输出时不要把密钥或用户原文拼进去，记忆正文尤其不能打。
+- **级别与关键字段**：没有级别概念。`maintenance.jsonl` 是结构化 JSONL，每次 α 淘汰一行：`ts`、`alpha`、`gAvg`、`cutoff`、`n`、`eligible`、`planned`、`deleted`、`entries`（`src/evict.js:101-111`；字段语义见 [IMPLEMENTATION §IV4](docs/IMPLEMENTATION.md)）。`plugin.log` 每次激活一行：ISO 时间 + `config={capacity,budget,journalMax,dims}` + `resume scanned=N` + 当次 `resumeLog` 全量（`index.js:78-87`；`gap` 与 `idle-closed` 已随 C1/C6 删除）。console 是纯文本前缀，**没有 `requestId` / `sessionId` 等 trace 字段**。
+- **脱敏**：插件不做脱敏。`plugin.log` 只写 4 个数值配置，不写数据路径、不写记忆正文（`index.js:79-84`）；改 console 输出时不要把密钥或用户原文拼进去，记忆正文尤其不能打。
 - **怎么查**：① `Select-String -Path "$env:DSH_HOME\engram\log\maintenance.jsonl" -Pattern '"planned":[1-9]'` 看真正删过东西的那几次；② `Get-Content "$env:DSH_HOME\engram\log\plugin.log" -Tail 20` 看激活与 resume 诊断；③ 在宿主控制台搜 `[dsh-memory]` 看运行期错误。按请求或会话串链路做不到（缺 trace 字段）。
 - **为什么只有这些（已交付 / 冻结）**：本工作副本只是运行版镜像，插件已安装并稳定运行。按 [WORKSPACE.md](../../WORKSPACE.md)「日志标准（第 21 条细则）」的「已交付 / 冻结」例外**不改造**——加结构化日志要同时改运行版并重载，收益低于牵动现役插件的风险；**再开发时**按标准补（JSONL 落盘、requestId / 会话字段、级别、脱敏、轮转）。
 
@@ -58,7 +60,7 @@ $node = "C:\Users\13456\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\
 cd projects\dsh-memory
 & $node -e "import('./index.js').then(m=>console.log(typeof m.Config))"          # 期望 function
 & $node -e "import('@deepseek-ai/dsh-tools').then(m=>console.log(typeof m.defineTool))"  # 期望 function
-# 9 个测试文件逐个跑，退出码都应 0（capture.test.mjs 的 stderr 里 disk full 是故意模拟）
+# 10 个测试文件逐个跑，退出码都应 0（capture.test.mjs 的 stderr 里 disk full 是故意模拟）
 # 别用 node --test（沙箱下 EPERM）
 & $node test\modules.test.mjs
 ```
@@ -101,7 +103,9 @@ cd projects\dsh-memory
 ├── client.js           浏览器配置卡片（Plugins 页，11 个 volatile 字段）
 ├── src\                13 个模块（schema.js：Config 定义；config.js：DEFAULTS 与夹紧；
 │                       prompt.js：注入的 tool:memory 提示词；tools.js：四个工具注册）
-├── test\               9 个测试文件，74 条用例
+├── test\               10 个测试文件，80 条用例（db-schema.test.mjs 覆盖 v2 结构）
+├── scripts\
+│   └── migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行，支持 --dry-run）
 ├── package.json        peerDependencies + 19 个测试用 devDependencies
 ├── cordis.patch.yml    插件注入声明（只有 insert 一行）
 ├── locale\             en.json、zh.json

@@ -62,18 +62,12 @@ export function apply(ctx, rawConfig) {
   // A reload must not split one task into two episodes: replay the in-flight
   // turn of every live session and re-attach the saves it already produced.
   let resumed = 0
-  let idled = 0
   try {
     for (const session of ctx.get('sessions')?.list?.() ?? []) {
       try {
         if (capture.resume(session)) resumed += 1
       } catch (error) {
         console.error(`[dsh-memory] resume failed: ${error?.message ?? error}`)
-      }
-      try {
-        if (capture.reconcileIdle(session)) idled += 1
-      } catch (error) {
-        console.error(`[dsh-memory] idle reconcile failed: ${error?.message ?? error}`)
       }
     }
   } catch (error) {
@@ -88,8 +82,7 @@ export function apply(ctx, rawConfig) {
         budget: config.recallTokenBudget,
         journalMax: config.journalMaxBytes,
         dims: config.embedDims,
-        gap: config.gapMinutes,
-      })} resume scanned=${resumed} idle-closed=${idled} ${JSON.stringify(capture.resumeLog ?? [])}\n`,
+      })} resume scanned=${resumed} ${JSON.stringify(capture.resumeLog ?? [])}\n`,
       'utf8',
     )
   } catch {
@@ -123,6 +116,6 @@ export function apply(ctx, rawConfig) {
     `[dsh-memory] ready · db=${store.dbPath} · entries=${store.counts().entries} · ` +
     `capacity=${config.capacityBytes} · budget=${config.recallTokenBudget} · ` +
     `journalMax=${config.journalMaxBytes} · dims=${config.embedDims} · ` +
-    `gap=${config.gapMinutes} · resumed=${resumed} · idle-closed=${idled}`,
+    `resumed=${resumed}`,
   )
 }
