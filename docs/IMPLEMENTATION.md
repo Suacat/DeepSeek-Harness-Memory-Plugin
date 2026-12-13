@@ -665,7 +665,7 @@ closeEpisode()                    ← 自己先判 rows.length === 0 返回 null
 
 | 字段 | 存在性 | 依据 |
 |---|---|---|
-| `message.source.kind` | **存在**，取值含 `'user'` / `'plugin'` / `'system-prompt'` / `'ptc-mode'` / `'test'` | `scratch/dsh-src/packages/session/`（`catalog.spec.ts:34` `source: { kind: 'user' }`；`catalog.spec.ts:174` `{ kind: 'plugin', plugin: … }`；`:201` `{ kind: 'ptc-mode' }`；`edges.spec.ts:109` `{ kind: 'test' }`） |
+| `message.source.kind` | **存在**，取值含 `'user'` / `'plugin'` / `'system-prompt'` / `'ptc-mode'` / `'test'` | 源码 `packages/session/`（`catalog.spec.ts:34` `source: { kind: 'user' }`；`catalog.spec.ts:174` `{ kind: 'plugin', plugin: … }`；`:201` `{ kind: 'ptc-mode' }`；`edges.spec.ts:109` `{ kind: 'test' }`）。**源码副本已于 2026-12-14 删除**，行号供追溯 |
 | `message.attachments` | **不存在**——`attachments` 是 Attachment *服务*（`readonly attachments?: { saveImage(...) }`），不是消息字段 | 全仓 `packages/**` grep `attachments??:` 只命中服务注入与 `conversation.ts:266` 的一个局部变量 |
 
 **实际判定条件（三条，全部满足才跳过）：**
@@ -913,7 +913,7 @@ order: ctx.systemPrompt.getSectionOrder('<具名槽位>'),   // 用具名槽位�
 
 ### XIII.2 四个必填项（cookbook 逐条对照）
 
-依据 `scratch/dsh-src/docs/cookbook/contributing-system-messages.zh.md`：
+依据 `scratch/dsh-src/docs/cookbook/contributing-system-messages.zh.md`（**2026-12-14 该源码副本已删除**，下表行号供追溯；需要复核时从 `deepseek-harness-master.zip` 重新解压）：
 
 | cookbook 行 | 要求 | 本实现 |
 |---|---|---|
