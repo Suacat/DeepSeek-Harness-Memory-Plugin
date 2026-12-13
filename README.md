@@ -345,6 +345,8 @@ cd projects\dsh-memory
 | 配置页没有表单 | 该条目必须声明 volatile 字段才会出现表单（[IMPLEMENTATION §VI3](docs/IMPLEMENTATION.md)）；`enabled`/`dataDir` 不在页面上 |
 | 向量召回变差 | 检查 `memory_stats.embedDims` 与库内 `meta.embed_dims`；维度变更后激活日志应有 `reindexed N rows` |
 | 子代理写不进记忆 | 设计如此：`includeSubagents=false` 时子代理的 `memory_save` 返回 `skipped:true`，不写库。重载后任务被切成两段也属同类：`resume()` 通常能接上上次的回合，但重载瞬间恰有事件提交时那一小段可能缺失 |
+| 改了 `capacityBytes`，`nextEvictCount` 还是 0 | 看 `memory_stats.capacity` 与 `capacityAtRecompute` 是否都等于新值。都对上还是 0，就是条目数不够：`nextEvictCount = floor(alpha × entries)`，要到 `1/alpha` 条才删第一条（5 MiB 约 848 条、9 MiB 约 1526 条） |
+| 审计记录里的 `entries` 跟库里总数差一两条 | 口径：审计写的是**本次写入前**的总数（[IMPLEMENTATION §IV4](docs/IMPLEMENTATION.md)） |
 
 ---
 

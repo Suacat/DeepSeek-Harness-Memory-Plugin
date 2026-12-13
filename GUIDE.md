@@ -96,6 +96,7 @@ cd projects\dsh-memory
 ├── docs\
 │   └── IMPLEMENTATION.md  实现与行为契约：数据模型、采集、检索、淘汰、journal 与日志
 ├── 2026-12-13-记忆区插件需求清单.md   记忆区新功能需求（尚未实现）
+├── 2026-12-13-记忆质量更新需求.md     记忆库质量问题修正需求（尚未实现）
 ├── index.js            入口：apply + export Config
 ├── client.js           浏览器配置卡片（Plugins 页，11 个 volatile 字段）
 ├── src\                13 个模块（schema.js：Config 定义；config.js：DEFAULTS 与夹紧；

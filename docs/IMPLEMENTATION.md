@@ -287,6 +287,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 - 内存里留最近 20 条（`:112-113`），`memory_stats.recentEvictions` 只给最近 5 条（`:148-150`）。
 - 同时追加一行 JSON 到 `log/maintenance.jsonl`（`:140-146`），**永久累积、不轮转**。
 
+> **`entries` 是本次写入前的总数**（`src/evict.js:65` 在删除前取 `N`，`:110` 原样写进审计）。所以拿审计连算总量会差这一次删除的条数——字段本身没错，是口径，读审计时按「写入前」理解。
+
 ### IV5 一致性前提
 
 「episode 出保时它覆盖的 memory 必然也已出保」——episode 由 memory 触发产生，`created_at` 只会比成员的 `ts_end` 更晚。`turn/start` 强制结段（II2）会让 `created_at` 更晚，方向仍然安全。代码据此在删 episode 时不对流离 memory 额外判断保护期（`:121-127`）。
