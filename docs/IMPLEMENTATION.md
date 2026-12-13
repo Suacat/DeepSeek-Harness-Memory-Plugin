@@ -16,7 +16,7 @@
 
 | 表 | 一行代表 | 关键约束 |
 |---|---|---|
-| `episodes` | 一次「总结触发」 | `trigger` **三值** CHECK（`explicit_save` / `context_pressure` / `max_tokens`，`src/db.js:13-14`）；`outcome` 三值 CHECK |
+| `episodes` | 一次「总结触发」 | `trigger` 的 CHECK 仍是**三值**（`explicit_save` / `context_pressure` / `max_tokens`，`src/db.js`），但代码只写 `explicit_save`——另外两个值只为历史行保留，不收窄 CHECK、不另开迁移（A3）；`outcome` 三值 CHECK |
 | `memories` | 一段原文 + 它的摘要 | `(session_id, turn)` 部分唯一索引；`content_state` 三态 CHECK（`full` / `trimmed` / `never`） |
 | `episode_memory` | 多对多关联 | 复合主键 `(episode_id, memory_id)`，双侧 `ON DELETE CASCADE` |
 | `meta` | 全局计数器 | `k TEXT PRIMARY KEY, v TEXT NOT NULL`，值按 JSON 存 |
@@ -105,26 +105,23 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 
 > **设计对照**（原文见项目最初的 `OPERATIONS.md` §1「自动写入」表）：原文只写了「每个回合结束（`turn/end`）1 条 memories」一条入口 → **设计追认**：`turn/start`（缓冲非空）与 `dispose` 同样是正式结段入口，定位为「中断/重载保底」，代码保留不动。
 
-### II3 三个 episode 触发（C1：`idle_1h` / `session_end` 已移除）
+### II3 episode 的唯一来源：`explicit_save`（C1 + A3）
 
 | trigger | 时机 | `trigger_note` | 出处 |
 |---|---|---|---|
-| `explicit_save` | 模型调用 `memory_save`（**唯一显式来源**，C2） | 传入的 `note` | `src/tools.js:105-113` → `src/capture.js:472-498` |
-| `context_pressure` | `turn/end` 后 `pressure.ratio >= config.pressureRatio` | `上下文占用 N%` | `src/capture.js:122-126` |
-| `max_tokens` | `turn/end` 的 `data.reason.kind === 'max-tokens'` | `达到输出上限` | `src/capture.js:120-122` |
+| `explicit_save` | 模型调用 `memory_save`（**唯一来源**） | 传入的 `note` | `src/tools.js` → `src/capture.js` 的 `saveExplicit()` |
 
-**已删除的两个机器触发**（需求 C1/C5）：
+**没有任何自动触发器。** 最初设计的五条（`idle_1h`、`context_pressure`、`max_tokens`、`session_end`、`explicit_save`）现在都收掉了前四条，只留下 `explicit_save`：
 
-- `idle_1h`：原由 `scheduleIdle` / `runIdleCheck` / `checkIdleGap` / `reconcileIdle` 四条路径产生，连同 `Capture.timers` 集合、`disposeAll()` 里的 `clearTimeout`、`state.timer` / `state.lastEventAt` 一并删除，不留死代码。
-- `session_end`：原由 `dispose()` 里 `closeEpisode(..., 'session_end')` 产生，该调用已删。
+- `idle_1h`：原由 `scheduleIdle` / `runIdleCheck` / `checkIdleGap` / `reconcileIdle` 四条路径产生，连同 `Capture.timers` 集合、`disposeAll()` 里的 `clearTimeout`、`state.timer` / `state.lastEventAt` 一并删除，不留死代码（C1/C5）。
+- `session_end`：原由 `dispose()` 里 `closeEpisode(..., 'session_end')` 产生，该调用已删（C1）。
+- `max_tokens` / `context_pressure`（A3）：原在 `observe()` 的 `turn/end` 分支里，`finalize()` 之后调 `closeEpisode()`。`finalize()` 先把缓冲清空、`closeEpisode()` 只找「还没有 episode 覆盖的 memories」，**本轮刚落的 memory 永远不在候选里**，实际产不出 episode。两条路径连同 `pressureOf` 探针（原注入自 `index.js` 的 Host `tokenMeter`）与只服务于它的 `pressureRatio` 配置一并删除。`turn/end` 现在只调 `finalize()`，落 memory，不碰 episode。
 
-**保底落盘仍保留**（需求 C7）：`dispose()` 仍调用 `finalize(session, state, true)`，销毁前没等到 `turn/end` 的回合照样落一条 `memories`，只是不再建 `session_end` episode。
+**保底落盘仍保留**（需求 C7 / A3 验收 4）：`turn/start` 缓冲非空与 `session/disposed` 两条入口照旧落 `memories`——`dispose()` 仍调用 `finalize(session, state, true)`，销毁前没等到 `turn/end` 的回合照样落一条 `memories`——但都不建 episode。
 
-**`context_pressure` 的依赖**：`pressureOf` 需要 Host 提供 `tokenMeter` 服务**且** session 有 `requestContext()?.contextWindow`，任一缺失直接返回 `null`，永不触发（`index.js:36-48`）。
+**`closeEpisode()` 已删除**（A3）：它的最后一个调用方就是那两个自动触发器。剩下的 `saveExplicit()` 自己写 journal、自己 `mergeEpisode()`，不需要它。
 
-**`closeEpisode` 的 cutoff 没了**：`closeEpisode()` 现在直接调 `store.unlinkedMemories(sessionId)`，不再传 `cutoff`（原来只有 `idle_1h` 会用 `now - gapMinutes` 截断）。
-
-**没有可总结的记忆就不建 episode**：`rows.length === 0` 直接返回 `null`（`src/capture.js:257`），所以 `closeEpisode` 不会产出悬空或空壳（C3）。
+**没有可总结的记忆就不建 episode**：`saveExplicit()` 在 `rows.length === 0 && state.events.length === 0` 时返回 `null` 并报 `NO_CONTEXT`，所以不会有悬空或空壳 episode（C3）。
 
 ### II4 摘要与原文
 
@@ -316,7 +313,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 - 文件名：当天 `YYYY-MM-DD.md`；超阈值依次 `YYYY-MM-DD-2.md`、`-3.md`…（`src/journal.js:21-23`）。日期取**块起点**的本地日期（`:7-11`、`:26`）。
 - 分片规则：**写入前**看目标文件当前大小，`>= journalMaxBytes`（默认 1 MiB）就换下一个分片，最多到 `-999`（`:29`）。所以**单次追加可让当前分片略超阈值**——这是阈值不是硬上限。
 - 块格式：`## <起> – <止> · session <id> · <project|global> · trigger=<trigger>` + 正文 + `\n\n---\n\n`（`:34-36`）。
-- 写入时机：`closeEpisode` 与 `saveExplicit` **都先写 journal 再建 episode**（`src/capture.js:284` 早于 `:286`；`:310` 早于 `:312`）。
+- 写入时机：`saveExplicit` **先写 journal 再建 episode**（journal 早于 `createEpisode()`）。
 - 正文内容：本段已落盘的 memory 原文；原文已回收时用 `## <title>\n（原文已回收）` 占位；`explicit_save` 额外把当前缓冲的转录接在后面（`src/capture.js:328-343`）。
 - journal **不是读取接口**：`src/journal.js` 只有 `append`，没有任何回读代码路径。
 
@@ -350,7 +347,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（16 个文件 / 198 条）
+### VI1 测试文件与用例（16 个文件 / 211 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -361,23 +358,23 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/rank.test.mjs` | 6 | BM25 中文两字、多词排序、allowed 集合、RRF、token 估算、预算至少 1 条 |
 | `test/search.test.mjs` | 15 | episodes 优先、memory 补位、limit 名额、project 含全局、索引不含原文、维度变更重编码、无关查询返回空；D1 四条去重边界；H4 结论可检索且不重复索引 |
 | `test/summarize.test.mjs` | 11 | 摘要结构、错误 → note、max-tokens/aborted、转录时间戳、capText、mergeEpisode |
-| `test/tools.test.mjs` | 7 | stats 保护期字段、非法 grace 回落、缺必填参数被拒 |
+| `test/tools.test.mjs` | 12 | stats 保护期字段、非法 grace 回落、缺必填参数被拒、memory_save 的 `conclusion` 参数、三段系统提示（含 D1 的 `tool:memory-block` 每步现读）、子代理 `memory_note` 守卫（拒 write/append、放行 read） |
 | `test/vector.test.mjs` | 6 | 中文二元组、标识符拆分、hash 稳定、近义更近、量化保方向、空文本不出 NaN |
 | `test/db-schema.test.mjs` | 14 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写；H4 两表都有可空 `conclusion`、写入可读回、不写时为 NULL |
 | `test/log.test.mjs` | 16 | K1 字段齐全、K2/K9 码表遍历、未知码不丢、K3 短标签、K7 跨日与 14 天清理、K6 降级与 60 秒限频、K8 环形缓冲与计数 |
 | `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
 | `test/filter.test.mjs` | 16 | A1 六类前缀各自命中真实样本、A3 正文提及/其它 source/非文本块不误伤、回合级「一条真话即保留」、A2 开关、过滤后不落库但有 `filtered_turn` |
 | `test/block.test.mjs` | 17 | L1 码点计数（emoji 算 1、不劈开代理对）、L1 原子写（无 tmp 残留、失败保留旧内容）、L2 空串删文件、L2 截断带上限说明、路径解析 |
-| `test/note-tool.test.mjs` | 23 | L2 read/write/append、空串清空、上限拒绝与边界、L5 子代理只读（读正常、写/追加被拒且文件不变）、参数错误三码、`defineTool` 形状、P3 每步现读 |
+| `test/note-tool.test.mjs` | 25 | L2 read/write/append、空串清空、上限拒绝与边界、L5 子代理只读（读正常、写/追加被拒且文件不变）、参数错误三码、`defineTool` 形状、P3 每步现读；**P1/P3 真服务两条**：真 `SystemPrompt.assemble()` 里含 `<dataDir>/memory.md` 的内容、外部改写后下一步拿到新内容、`clampBlock` 在组装时生效 |
 | `test/migrate-v3.test.mjs` | 6 | v2 库迁 v3：**episode_memory 行数前后一致**、逐行比对链接、结论全清、幂等、dry-run 不写、无表跳过、未来版本拒绝、v3 库跑 migrate-v2 退 0 |
-| **合计** | **198** | 无 `describe`、无 `skip`、无 `only` |
+| **合计** | **211** | 无 `describe`、无 `skip`、无 `only`（2026-12-14 逐文件实测） |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
 ### VI2 测试没覆盖到的行为
 
 - `includeSubagents = true` 时子代理的**自动采集**路径（`observe`）没有用例，只有 `saveExplicit` 两态有（`test/capture.test.mjs:140-168`）。
-- `context_pressure` 与 `max_tokens` 两个 trigger 没有端到端用例。
+- `explicit_save` 之外的 trigger 已不存在（A3）；`test/capture.test.mjs` 有两条回归用例钉住「`turn/end` 以 `max-tokens` 结束 / 上下文压力满格都只落 memory、不建 episode」。
 - `resumeLog` 的各 reason 分支只有 `ok` / `buffer-not-empty` / `no-open-turn` 间接覆盖。
 - `client.js`（配置页）没有任何测试。
 
@@ -398,13 +395,13 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VII. 需求编号对照（C 组）
 
-需求编号来自 [`2026-12-13-记忆质量更新需求.md`](../2026-12-13-记忆质量更新需求.md)，做法见 [`2026-12-13-更新方案.md`](../2026-12-13-更新方案.md) §2。
+需求编号来自 [`2026-12-13-记忆质量更新需求.md`](../2026-12-13-记忆质量更新需求.md)；当时的做法正文所在的 `2026-12-13-更新方案.md` 已于 2026-12-14 删除（可在 git 历史里找回），以本文记录的行为为准。
 
 | 需求 | 落在哪 | 怎么验 |
 |---|---|---|
-| C1 去掉 `idle_1h` / `session_end` | `src/capture.js`：`observe()` 不再调 `scheduleIdle`，`dispose()` 不再调 `closeEpisode(..., 'session_end')` | `test/capture.test.mjs`「a long gap no longer closes an idle_1h segment」「disposing a session … creates no episode」 |
+| C1 去掉 `idle_1h` / `session_end` | `src/capture.js`：`observe()` 不再调 `scheduleIdle`；`dispose()` 不建 episode（原 `closeEpisode(..., 'session_end')` 已删） | `test/capture.test.mjs`「a long gap no longer closes an idle_1h segment」「disposing a session … creates no episode」 |
 | C2 `memory_save` 成唯一显式来源 + 空库 CHECK 收窄 | `src/db.js:13-14`（三值）、`:7-14` 的 `SCHEMA_VERSION = 2` | `test/db-schema.test.mjs` 前三条 |
-| C3 不出现悬空 | `closeEpisode()` 在 `rows.length === 0` 时返回 `null`（`src/capture.js:280`），不建空壳 episode | `test/capture.test.mjs`「a session with no pending memories creates no episode」 |
+| C3 不出现悬空 | `saveExplicit()` 在既无已落盘 rows、又无在飞缓冲时返回 `null`（`NO_CONTEXT`），不建空壳 episode（A3 删掉 `closeEpisode()` 后判定只剩这一处） | `test/capture.test.mjs`「a session with no pending memories creates no episode」、`test/empty-episode.test.mjs`「no episode source can write a row for a session with nothing to summarise」 |
 | C4 历史不动 | 迁移脚本不删行，只映射 trigger 值（见 §VII.1） | 迁移脚本前后条数一致 |
 | C5 删死代码 | 删 `scheduleIdle` / `runIdleCheck` / `checkIdleGap` / `reconcileIdle` / `clearTimer`、`Capture.timers`、`state.timer`、`state.lastEventAt`、`disposeAll()` 里的 `clearTimeout`、`index.js` 里三处 idle try/catch | `test/capture.test.mjs`「the idle scheduling machinery is gone from Capture」 |
 | C6 `gapMinutes` 全量删 | `src/config.js`（DEFAULTS + 夹紧）、`src/schema.js`（Config 字段）、`client.js`（FIELDS + en/zh 文案）、`index.js`（启动日志 `gap=`）、`src/tools.js`（`memory_stats.gapMinutes`） | `grep gapMinutes src\ index.js client.js` 为 0；`test/modules.test.mjs` 的 Config 防漂移断言仍过 |
@@ -543,7 +540,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | K2 稳定错误码覆盖所有 catch | 8 个码；`capture.js` 5 处 catch + `index.js` 4 处 + `log.js` 自身降级 | 遍历断言 + 各 catch 已替换 |
 | K3 定位字段、不写正文 | `sessionTag()` 只取后 6 位；`pid`/`version`/`turn`/`project` | 「session_id is a six-character tag」 |
 | K4 分级 | `error`/`warn`/`info` 三档，见 VIII.2 | 记录里的 `level` |
-| K5 关键状态带数值 | 四类事件，见 VIII.6 | `tmp\k-verify*` 实跑 |
+| K5 关键状态带数值 | 四类事件，见 VIII.6 | `tmp\k-verify*` 实跑（副本已清理） |
 | K6 写日志失败不打断 | `write()` 永不抛；降级限频 60 秒 | 「a failing log write degrades…」「logger without a fallback…」 |
 | K7 轮转与保留 | 按天切文件 + 14 天 `prune()` | 「crossing a date boundary」「startup pruning」 |
 | K8 排查入口 | `memory_stats.recentErrors` / `errorCounts` | 「recentErrors keeps the newest five」 |
@@ -597,16 +594,14 @@ if (rows.length === 0 && state.events.length === 0) {
 
 「进行中的回合算内容」是既有契约：README §2.1 明写「本回合自己的记忆要等回合结束才写入，所以 `memoryIds` 通常是 `[]`」。
 
-`createEpisode()` 保持接受任意 `rows`（包括空数组且带 `override`），因为它的调用方 `closeEpisode()` 已经先判过 `rows.length === 0`，而 `saveExplicit()` 用的是上面的双条件。把判断塞进 `createEpisode()` 会破坏「回合进行中也能建 episode」这条既有行为（曾试过，`test/capture.test.mjs` 3 条用例立刻失败）。
+`createEpisode()` 保持接受任意 `rows`（包括空数组且带 `override`），因为它的唯一调用方 `saveExplicit()` 用的是上面的双条件，已经把「什么都没抓到」拦在前面了。把判断塞进 `createEpisode()` 会破坏「回合进行中也能建 episode」这条既有行为（曾试过，`test/capture.test.mjs` 3 条用例立刻失败）。
 
-### IX.3 三个入口的关系
+### IX.3 入口与构建的关系
 
 ```
 memory_save（工具）
-  └─ capture.saveExplicit()      ← J2/J3 守卫在这里（双条件）
+  └─ capture.saveExplicit()      ← J2/J3 守卫在这里（双条件），也是 episode 的**唯一**入口（A3）
        └─ createEpisode()
-closeEpisode()                    ← 自己先判 rows.length === 0 返回 null
-  └─ createEpisode()
 ```
 
 未来的显式保存入口应复用 `saveExplicit()`，不要直接调 `createEpisode()`。
@@ -639,9 +634,9 @@ closeEpisode()                    ← 自己先判 rows.length === 0 返回 null
 
 **不是照需求抄的，是从真实库快照聚类出来的。**
 
-步骤（脚本在 `tmp\a-cluster.mjs` / `tmp\a-prefix.mjs` / `tmp\a-firstline.mjs`，只读副本 `tmp\a-verify\engram.db`）：
+步骤（脚本在 `tmp\a-cluster.mjs` / `tmp\a-prefix.mjs` / `tmp\a-firstline.mjs`；只读副本 `tmp\a-verify\engram.db` 已于 2026-12-14 清理，重跑前需从运行库另做副本）：
 
-1. 取 `tmp\db\engram.db` 的副本，按 6 个线索词捞出噪声候选（167 条）；
+1. 取 `tmp\db\engram.db` 的副本（已于 2026-12-14 清理），按 6 个线索词捞出噪声候选（167 条）；
 2. 按 `summary` 的前 12 / 20 / 30 字符聚类 → **正好 6 簇**（132 / 9 / 8 / 8 / 6 / 4）；
 3. 对每簇取「首行前 24 字符」的众数，确认每簇的首行是稳定的同一个开头；
 4. 把线索词换成**真正的首行前缀**。
@@ -700,7 +695,7 @@ finalize() → 已有 written 去重检查 → [A: classifyTurn 过滤] → 落 
 
 ### X.5 实测：命中率与误伤率
 
-在 `tmp\a-verify\engram.db` 上把每条 memory 的 summary 还原成「用户首段」再喂 `classifyMessage()`（脚本 `tmp\a-rate.mjs`）：
+在 `tmp\a-verify\engram.db` 上（副本已于 2026-12-14 清理）把每条 memory 的 summary 还原成「用户首段」再喂 `classifyMessage()`（脚本 `tmp\a-rate.mjs`）：
 
 | 指标 | 结果 |
 |---|---|
@@ -791,7 +786,7 @@ const memories = need > 0
 
 ### XII.2 用变异测试证明用例真的有牙
 
-四个边界用例全过不足以说明问题（可能是空过）。所以把实现**故意改坏**，看用例会不会红（`tmp/d-mutate.mjs`）：
+四个边界用例全过不足以说明问题（可能是空过）。所以把实现**故意改坏**，看用例会不会红（`tmp/d-mutate.mjs`；脚本不在，`d-verify\` 副本已于 2026-12-14 清理）：
 
 | 破坏方式 | 「episode+成员同时高分」 | 「episode 没命中时成员仍返回」 | 「两 episode 共享成员」 |
 |---|---|---|---|
@@ -800,7 +795,7 @@ const memories = need > 0
 
 两个方向各有用例守住：少去重 → 第一条红；多去重 → 第二条红。这正是 D1 的两侧边界。
 
-### XII.3 真实数据验证（`tmp\d-verify\`）
+### XII.3 真实数据验证（`tmp\d-verify\`，副本已于 2026-12-14 清理）
 
 | 项 | 结果 |
 |---|---|
@@ -879,6 +874,10 @@ order: ctx.systemPrompt.getSectionOrder('<具名槽位>'),   // 用具名槽位�
 
 ### XIII.3 P3「每步现读不缓存」怎么验的
 
+> **2026-12-14 纠正（务必先读）**：`tool:memory-block` 这个注入段在写成本节时**代码里并不存在**——本节和 `GUIDE.md`、`README.md` §11 当时都按「已完成」自述，实际上 `memory.md` 从未进过系统提示，只有 `memory_note` 在读写这个文件。段本身是主代理后来补进 `src/tools.js:registerBlockSection()` 的。**现在这一节描述的每一句都成立，且由下面的正式用例守着**，不再是 `tmp/` 里的一次性脚本。
+
+**落地位置**：`src/tools.js` 的 `registerBlockSection(ctx, config)` 调 `ctx.systemPrompt.section({ name: 'tool:memory-block', order: getSectionOrder('TOOL_REPORT'), text: <回调>, interpolate: false, replacement, retirement })`。回调每次组装都现读：`clampBlock(readBlock(blockPath(config.dataDir, config.memoryBlockPath)), config.memoryBlockMaxChars).text`——默认路径就是 `<dataDir>/memory.md`，`memoryBlockPath` 非空才改走别处。
+
 只测「读两次得到不同结果」不够——那可能来自重新读，也可能来自别的路径。做法是用**真** `SystemPrompt` 服务组装：
 
 ```js
@@ -892,7 +891,11 @@ writeFileSync(file, '第二版内容（外部编辑器改的）')
 const a2 = await prompt.assemble({})     // → 含「第二版内容」，不含第一版
 ```
 
-实测（`tmp/l-verify.mjs`，独立目录 `tmp/l-verify/`）：
+**正式用例（`test/note-tool.test.mjs`）**：`the real system prompt carries the block and picks up an outside edit` 把真实 cordis `Context` + 真 `SystemPrompt` 交给 `registerTools()` 走**生产同一注册路径**，然后 `assemble({})` 取 `sections` 里 `tool:memory-block` 的 `text` 断言。覆盖：默认路径是 `<dataDir>/memory.md`、空库不贡献内容、写入后组装结果含该句、外部改写后新内容出现且旧内容消失、删文件后回归空文本。另一条 `the clamp is applied inside assemble, and the file keeps its full text` 把 `memoryBlockMaxChars` 设为 40、写 400 字，断言模型看到截断说明、文本按码点不超限、而盘上文件仍是 400 字（组装只截不写）。
+
+**这两条是能证伪的**：把 `registerBlockSection()` 的 `text` 改回常量后，两条同时转红（2026-12-14 实测：25 条中 23 过 2 挂，还原后 25 条全过）。
+
+早先那次一次性实验（`tmp/l-verify.mjs`；独立目录 `tmp/l-verify/` 已于 2026-12-14 清理）的留档：
 
 ```
 textCallbacks = 2          ← 段回调被调了 2 次，不是缓存值
@@ -902,7 +905,7 @@ a2HasV1 = false            ← 第一版已经不在了
 orderResolved = 2900       ← 具名槽位解析成功
 ```
 
-另一条用例走文件系统证据：`statSync().mtimeMs` 在两次读之间变化，证明读的是盘不是快照。
+另一条用例走文件系统证据：`statSync().mtimeMs` 在两次读之间变化，证明读的是盘不是快照（`test/note-tool.test.mjs`）。
 
 ### XIII.4 为什么 L 组不用 `restrict`，而 J 组用了
 
@@ -911,11 +914,13 @@ orderResolved = 2900       ← 具名槽位解析成功
 | | J 组 `memory_save` | L 组 `memory_note` |
 |---|---|---|
 | 规则性质 | **全禁**：子代理完全不该保存记忆 | **半禁**：能读，不能写 |
-| 手段 | `agent.ctx.tools.restrict({ deny: ['memory_save'] })` | 工具内部按 `header.origin` 判身份 |
-| 为什么 | 按工具名屏蔽正好；模型连尝试的机会都没有 | `restrict` 按**工具名**屏蔽，藏掉 `memory_note` 会连 `read` 一起没掉，违背「子代理能读不能写」 |
+| 手段 | `agent.ctx.tools.restrict({ deny: ['memory_save'] })` | ①`agent.ctx.tools.guard()` 按**动作**拒绝 write/append；②工具内部按 `header.origin` 判身份兜底（`refuseSubagentWrite()`） |
+| 为什么 | 按工具名屏蔽正好；模型连尝试的机会都没有 | `restrict` 按**工具名**屏蔽，藏掉 `memory_note` 会连 `read` 一起没掉，违背「子代理能读不能写」；`guard()` 收的是整次调用（含 `arguments`），才能只拒动作 |
 | 兜底 | 工具内早退（`skipsSubagent`） | 同一层——身份判断就在执行入口 |
 
 一句话：**`restrict` 只能表达「这个工具整个不可见」，表达不了「这个工具的一半动作不可见」。** 能力边界是工具名，不是动作名。
+
+两层怎么分工：`guard()` 在注册表层按 `execution.arguments.action` 判，拒绝时返回 `{ reason, info: { code: 'READ_ONLY_SESSION' } }`，调用根本进不了工具体；`refuseSubagentWrite()` 留在工具里，保证 **`guard()` 不可用的宿主**也写不进去。两层答案一致，模型看到的都是 `READ_ONLY_SESSION`。`guard()` 挂不上时记 `SUBAGENT_RESTRICT_SKIPPED`（warn）。
 
 ### XIII.5 模块与行为
 
@@ -945,7 +950,7 @@ orderResolved = 2900       ← 具名槽位解析成功
 | L4 常驻说明 | `MEMORY_NOTE_SECTION`（N1~N4） | 同上 + 「the section order comes from a real named slot」 |
 | L5 子代理只读 | `isSubagentSession()` | 「a subagent cannot write or append」「a subagent can read」 |
 | L6 配置三处 | `DEFAULTS` / `Config` / `client.js FIELDS` | `memoryBlockMaxChars` + `memoryBlockPath` |
-| P3 不缓存 | 段回调每步读盘 | XIII.3 的真服务组装实验 |
+| P1 注入 / P3 不缓存 | `tools.js:registerBlockSection()` 注册 `tool:memory-block`，回调每步读 `<dataDir>/memory.md` | `test/note-tool.test.mjs`「the real system prompt carries the block and picks up an outside edit」「the clamp is applied inside assemble…」；见 XIII.3 |
 | P4 空文件空串 | `readBlock()` ENOENT → `''` | 「a file deleted outside the plugin reads as empty」 |
 | P5 读失败告警 | `BLOCK_READ_FAILED` | 「an unreadable path reads as empty and logs」 |
 
@@ -999,7 +1004,7 @@ orderResolved = 2900       ← 具名槽位解析成功
 
 两条路径在**同一个事务**里，所以结果要么全成、要么全不成。
 
-### XIV.3 迁移脚本实测（全部在 `tmp\h-verify\` 副本上）
+### XIV.3 迁移脚本实测（全部在 `tmp\h-verify\` 副本上，副本已于 2026-12-14 清理）
 
 | 场景 | 结果 |
 |---|---|
@@ -1241,7 +1246,7 @@ CREATE TABLE episode_memory (
 
 ### XVI.5 真实副本实测
 
-用 `tmp\db\engram.db` 的只读副本（769 memories / 252 episodes / 735 links）：
+用 `tmp\db\engram.db` 的只读副本（769 memories / 252 episodes / 735 links；该副本已于 2026-12-14 清理）：
 
 | 场景 | 结果 |
 |---|---|

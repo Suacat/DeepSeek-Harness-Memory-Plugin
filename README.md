@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 198 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 211 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -27,11 +27,9 @@
 | 回合结束（`turn/end`） | 1 条 `memories`（原文 + 规则摘要） | `src/capture.js:124-126` |
 | 回合开始且缓冲区非空（`turn/start`）——**中断/重载保底** | 同上 | `src/capture.js:116` |
 | 会话销毁（`session/disposed`）——**中断/重载保底** | 先补写进行中的回合，再结段 | `src/capture.js:149` |
-| 上下文占用 ≥ `pressureRatio`（默认 0.8） | 1 条 `episodes`，`trigger=context_pressure` | `src/capture.js:122-129` |
-| 回合以 `max-tokens` 结束 | 1 条 `episodes`，`trigger=max_tokens` | `src/capture.js:120-122` |
 
-**episode 只有两个自动来源（`context_pressure` / `max_tokens`）加一个显式来源（`explicit_save`）。**
-`idle_1h`（空闲 1 小时自动总结）与 `session_end`（会话销毁自动结段）已在 C 组移除，不再生成；库里已有的历史行不动（见 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) §II3 与迁移脚本 `scripts/migrate-v2.mjs`）。
+**自动写入只落 `memories`，不建 episode。episode 的唯一来源是 `memory_save`（`trigger=explicit_save`）；没有任何自动触发器。**
+`idle_1h`（空闲 1 小时自动总结）与 `session_end`（会话销毁自动结段）已在 C 组移除；`context_pressure`（上下文占用超阈值）与 `max_tokens`（回合以输出上限结束）在 A3 移除——这两个原本就在 `finalize()` 清空缓冲后才找「未被覆盖的 memory」，本轮刚落的那条永远不在候选里，实际产不出 episode。库里已有的历史行不动（见 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) §II3 与迁移脚本 `scripts/migrate-v2.mjs`）。
 
 > **「中断/重载保底」是正式设计，不是 bug。** 结段（把缓冲里的回合落成 memory）有三条入口：正常路径是 `turn/end`；另外两条是保底——`turn/start` 到达时若缓冲非空（说明上一回合没收到 `turn/end`：中断、崩溃、进程被杀），以及 `session/disposed`。这样「半截回合」也能落盘，重载后不会凭空丢一段。
 >
@@ -230,7 +228,7 @@
   scripts/migrate-v2.mjs  迁移脚本（v1 → v2，人工确认后执行）
  scripts/migrate-v3.mjs  迁移脚本（v2 → v3，删 memories.conclusion）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       16 个测试文件、198 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       16 个测试文件、211 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -348,7 +346,7 @@
 
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION §I](docs/IMPLEMENTATION.md)。
 
-### 4.2 配置项（15 个）
+### 4.2 配置项（14 个）
 
 | 键 | 默认 | 取值范围（超出被夹紧，不报错） | 说明 |
 |---|---|---|---|
@@ -356,7 +354,6 @@
 | `dataDir` | `''` | 字符串 | 空串按 §4.1 解析（`DSH_HOME/engram`） |
 | `capacityBytes` | `1073741824` | ≥ 1024 | **L**，默认 1 GiB |
 | `evictGraceDays` | `7` | 0 – 3650 | 淘汰保护期（天）；`0` = 关闭保护 |
-| `pressureRatio` | `0.8` | 0.05 – 1 | 上下文占用多少触发结段；依赖 Host 的 `tokenMeter`，取不到就不触发 |
 | `embedDims` | `384` | ≥ 32 | 向量维度；变更后激活时全量重编码 |
 | `recallLimit` | `5` | ≥ 1 | `memory_recall` 的默认条数（仍受工具侧 20 上限约束） |
 | `recallTokenBudget` | `5200` | ≥ 200 | 单次召回 token 预算 |
@@ -368,7 +365,9 @@
 | `memoryBlockPath` | `''` | 字符串 | 记忆区文件路径；空串表示 `<dataDir>/memory.md`。非 volatile，改后需重载 |
 | `recencyBoost` | `0.15` | 0 – 1 | 时间衰减权重 |
 
-默认值原文 `src/config.js:6-20`，夹紧规则 `src/config.js:44-54`，字段定义与 volatile 标记 `src/schema.js:11-60`。
+默认值原文 `src/config.js`，夹紧规则在 `resolveConfig()`，字段定义与 volatile 标记 `src/schema.js`。
+
+> **未知键静默忽略**：配置里留着已作废的键（如 `gapMinutes`、`pressureRatio`）不报错，`resolveConfig()` 直接不认它——与 `gapMinutes` 同规则。`pressureRatio` 在 A3 随 `context_pressure` 触发器一起作废。
 
 > **`gapMinutes` 已废弃（需求 C6）**：它只服务于已删除的 `idle_1h` 自动总结，因此从 `DEFAULTS`、`Config`、配置页字段与 `memory_stats` 返回里一并删除。
 > 旧 profile 的 `cordis.patch.yml` 里仍写着 `gapMinutes: 60` 也**不会报错**——`resolveConfig()` 只取认识的键，未知键静默忽略；`Config` 也不再声明它。建议顺手删掉那一行。
@@ -512,7 +511,7 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ### 9.1 六类前缀（从真实库提取，不是拍脑袋写的）
 
-前缀取自 `tmp\db\engram.db` 的实测快照（769 memories，2026-12-13）：先把噪声按首行聚类，再逐类确认「这就是它每一行的首行」。
+前缀取自 `tmp\db\engram.db` 的实测快照（769 memories，2026-12-13；该副本已于 2026-12-14 清理）：先把噪声按首行聚类，再逐类确认「这就是它每一行的首行」。
 
 | # | 前缀（**区分大小写，匹配首行开头**） | 类别 | 命中条数 |
 |---|---|---|---|
@@ -548,7 +547,7 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ### 9.4 实测效果
 
-用真实库快照回放（`tmp\a-verify\` 副本）：167 条噪声**全部命中**（167/167），602 条真实回合**误伤 0**。详见 [IMPLEMENTATION §X](docs/IMPLEMENTATION.md)。
+用真实库快照回放（`tmp\a-verify\` 副本，已于 2026-12-14 清理）：167 条噪声**全部命中**（167/167），602 条真实回合**误伤 0**。详见 [IMPLEMENTATION §X](docs/IMPLEMENTATION.md)。
 
 ---
 
@@ -585,7 +584,9 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 ---
 ## 11. 记忆区（L 组）
 
-记忆区是一份**由人手工维护的 Markdown 文件**，每次请求都会作为系统提示的一段出现在模型面前。它不是数据库里的东西——你随手编辑它，下一步就生效。
+记忆区是一份**由人手工维护的 Markdown 文件**，位置在 `<dataDir>/memory.md`。它由独立的系统提示段 **`tool:memory-block`** 注入：该段的 `text` 是回调，**每次组装系统提示都现读一次文件**（并套用字数上限），所以每次请求都会作为系统提示的一段出现在模型面前。它不是数据库里的东西——你随手编辑它，下一步就生效，没有缓存、不用重载。
+
+注入段由 `src/tools.js` 的 `registerBlockSection()` 注册。**更正（2026-12-14）**：这句「每次请求都会出现在模型面前」在补段之前是**不成立的**——那时代码里没有这个段，`memory.md` 只会被 `memory_note` 读写，从未进入模型视野。现在由 `test/note-tool.test.mjs` 用真 `SystemPrompt.assemble()` 验证（写入后组装结果含该句；外部改写后下一次组装拿到新内容、旧内容消失）。
 
 ### 11.1 在哪、怎么改
 
@@ -616,7 +617,9 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 要记的内容请写进给主代理的答复里，由主代理写。
 
-> **为什么这层不用 `restrict`**：`tools.restrict({deny})` 是**按工具名**屏蔽的。J 组把 `memory_save` 对子代理整个藏掉，因为「子代理不该保存记忆」是全禁；记忆区是**半禁**（能读不能写），屏蔽 `memory_note` 会连 `read` 一起没掉。所以这一层放在工具内部按身份判断。详见 [IMPLEMENTATION §XIII](docs/IMPLEMENTATION.md)。
+> **两层拦截**：① `index.js` 的 `agent/created` 监听对子代理调 `agent.ctx.tools.guard()`，在注册表层按 `arguments.action` 拒绝 `write` / `append`；② `memory_note` 工具内部再按身份早退一次（`refuseSubagentWrite()`），保证 `guard()` 不可用的宿主也写不进去。`read` 两层都放行。
+>
+> **为什么不用 `restrict`**：`tools.restrict({deny})` 是**按工具名**屏蔽的。J 组把 `memory_save` 对子代理整个藏掉，因为「子代理不该保存记忆」是全禁；记忆区是**半禁**（能读不能写），屏蔽 `memory_note` 会连 `read` 一起没掉。所以这一层放在工具内部按身份判断。详见 [IMPLEMENTATION §XIII](docs/IMPLEMENTATION.md)。
 
 ### 11.4 写入是原子的
 
