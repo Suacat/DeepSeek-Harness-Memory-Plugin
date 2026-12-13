@@ -2,8 +2,9 @@
 
 import { basename } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineNoteTool } from './note-tool.js'
 import { estimateTokens, withinBudget } from './rank.js'
-import { MEMORY_SECTION } from './prompt.js'
+import { MEMORY_NOTE_SECTION, MEMORY_SECTION } from './prompt.js'
 
 const OUTPUT = {
   schema: { type: 'json' },
@@ -22,11 +23,29 @@ function requireAgent(exec) {
 }
 
 export function registerTools({ ctx, store, search, writer, capture, config, logger = null }) {
+  // `order` comes from a centrally allocated slot: `getSectionOrder()` reads
+  // SECTION_ORDERS and returns `undefined` for a name it does not know, and
+  // `section()` throws unless the order is a finite number. TOOL_REPORT sits
+  // after every tool-usage section, which is where a usage note belongs.
   ctx.systemPrompt.section({
     name: MEMORY_SECTION.name,
-    order: 900,
+    order: ctx.systemPrompt.getSectionOrder('TOOL_REPORT'),
     text: MEMORY_SECTION.text,
+    interpolate: MEMORY_SECTION.interpolate,
+    replacement: MEMORY_SECTION.replacement,
+    retirement: MEMORY_SECTION.retirement,
   })
+
+  ctx.systemPrompt.section({
+    name: MEMORY_NOTE_SECTION.name,
+    order: ctx.systemPrompt.getSectionOrder('TOOL_REPORT'),
+    text: MEMORY_NOTE_SECTION.text,
+    interpolate: MEMORY_NOTE_SECTION.interpolate,
+    replacement: MEMORY_NOTE_SECTION.replacement,
+    retirement: MEMORY_NOTE_SECTION.retirement,
+  })
+
+  ctx.tools.register(defineNoteTool({ config }))
 
   ctx.tools.register(defineTool({
     name: 'memory_save',

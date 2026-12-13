@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Capture } from '../src/capture.js'
@@ -25,7 +26,14 @@ function world({ includeSubagents = false } = {}) {
   const capture = new Capture({ store, writer, search, journal, config, pressureOf: () => null, logger })
   const tools = new Map()
   registerTools({
-    ctx: { tools: { register: (def) => tools.set(def.name, def) }, systemPrompt: { section: () => {} } },
+    ctx: {
+      tools: { register: (def) => tools.set(def.name, def) },
+      systemPrompt: {
+        section: () => {},
+        // Real slot resolution, so a made-up order name fails here too.
+        getSectionOrder: (name) => SystemPrompt.prototype.getSectionOrder.call(null, name),
+      },
+    },
     store,
     search,
     writer,

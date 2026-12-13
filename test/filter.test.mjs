@@ -16,7 +16,7 @@ import {
   messageText,
 } from '../src/filter.js'
 import { Journal } from '../src/journal.js'
-import { createLogger } from '../src/log.js'
+import { createLogger, dayStamp } from '../src/log.js'
 import { Search } from '../src/search.js'
 
 /** Build a `user/message` event the way DSH emits it. */
@@ -180,7 +180,8 @@ test('a turn of pure injections writes no memory but logs filtered_turn', () => 
     assert.equal(w.store.counts().memories, 0, 'the injected turn is not stored')
     assert.equal(w.store.counts().episodes, 0)
 
-    const eventsFile = 'events-' + new Date().toISOString().slice(0, 10) + '.jsonl'
+    // The log rotates on the **local** day (src/log.js dayStamp), not UTC.
+    const eventsFile = `events-${dayStamp(new Date())}.jsonl`
     const path = join(w.dir, 'log', eventsFile)
     const text = readdirSync(join(w.dir, 'log')).includes(eventsFile) ? readFileSync(path, 'utf8') : ''
     const lines = text.split('\n').filter(Boolean).map((line) => JSON.parse(line))

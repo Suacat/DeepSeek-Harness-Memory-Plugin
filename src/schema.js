@@ -53,6 +53,13 @@ export const Config = Schema.object({
     .default(DEFAULTS.filterSystemInjection)
     .description('Skip turns whose user messages are all machine-injected system text.')
     .volatile(),
+  memoryBlockMaxChars: Schema.number()
+    .default(DEFAULTS.memoryBlockMaxChars)
+    .description('Maximum length of the memory block in characters; 0 disables the limit.')
+    .volatile(),
+  memoryBlockPath: Schema.string()
+    .default(DEFAULTS.memoryBlockPath)
+    .description('Memory block file; empty means <dataDir>/memory.md.'),
   recencyBoost: Schema.number()
     .default(DEFAULTS.recencyBoost)
     .description('Weight of recency in hybrid recall ranking.')

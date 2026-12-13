@@ -1,9 +1,9 @@
 # dsh-memory · 了解这个项目
 
-> 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
+> 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **14 文件 157 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 200 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -229,7 +229,7 @@
   icon.svg              图标
   scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       14 个测试文件、157 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       16 个测试文件、200 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -315,7 +315,7 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION §I](docs/IMPLEMENTATION.md)。
 
-### 4.2 配置项（13 个）
+### 4.2 配置项（15 个）
 
 | 键 | 默认 | 取值范围（超出被夹紧，不报错） | 说明 |
 |---|---|---|---|
@@ -331,6 +331,8 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 | `journalMaxBytes` | `1048576` | ≥ 65536 | journal 分片切换阈值（不计入 L）；单次追加可让分片略超 |
 | `includeSubagents` | `false` | 布尔 | 是否记录子代理会话；`false` 时自动采集与 `memory_save` 都跳过子代理 |
 | `filterSystemInjection` | `true` | 布尔 | 是否过滤整回合都是机器注入的回合（见 §9）；`false` 恢复旧行为（全收） |
+| `memoryBlockMaxChars` | `10000` | 数字 | 记忆区的字数上限（按码点算）；`0` 表示不限制（见 §11） |
+| `memoryBlockPath` | `''` | 字符串 | 记忆区文件路径；空串表示 `<dataDir>/memory.md`。非 volatile，改后需重载 |
 | `recencyBoost` | `0.15` | 0 – 1 | 时间衰减权重 |
 
 默认值原文 `src/config.js:6-20`，夹紧规则 `src/config.js:44-54`，字段定义与 volatile 标记 `src/schema.js:11-60`。
@@ -340,8 +342,8 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 
 ### 4.3 配置页与生效时机
 
-- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile，`enabled` 与 `dataDir` 不是（`gapMinutes` 已在 C 组整体删除，见 §4.2 注）。
-- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（11 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
+- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；12 个运行期字段是 volatile，`enabled`、`dataDir`、`memoryBlockPath` 不是（路径要在加载期解析，改它需要重载）。
+- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js` 的 `FIELDS`（12 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
 - `enabled` 与 `dataDir` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
 - 默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs:38-44` 有一条用例校验两者不漂移。
@@ -384,7 +386,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 157）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 12 / summarize 11 / tools 3 / vector 6 / db-schema 7 / log 16 / empty-episode 10 / filter 16 / conclude 25。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 200）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 12 / summarize 11 / tools 6 / vector 6 / db-schema 7 / log 16 / empty-episode 10 / filter 16 / conclude 25 / block 17 / note-tool 23。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -554,3 +556,51 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 ### 10.5 实测（H1）
 
 抽 20 条有工具产出的真实回合：结论非空 19/20，含提交号/路径/失败原因 16/20。剩下 4 条是助手确实没提提交号也没提路径（其中 1 条整回合没有任何工具产出）。扩充到 40 条时是 23/40。详见 [IMPLEMENTATION §XI](docs/IMPLEMENTATION.md)。
+
+---
+
+## 11. 记忆区（L 组）
+
+记忆区是一份**由人手工维护的 Markdown 文件**，每次请求都会作为系统提示的一段出现在模型面前。它不是数据库里的东西——你随手编辑它，下一步就生效。
+
+### 11.1 在哪、怎么改
+
+| 项 | 值 |
+|---|---|
+| 默认位置 | `<dataDir>/memory.md`（`dataDir` 默认 `~/.dsh/engram`） |
+| 自定义 | 配置项 `memoryBlockPath`（非 volatile，改后需 `set_plugin false → true` 重载） |
+| 字数上限 | 配置项 `memoryBlockMaxChars`，默认 `10000`；`0` 表示不限 |
+| 计数方式 | **按码点**，一个 emoji 算 1 个字 |
+
+用任何编辑器改这个文件都可以，不用重启、不用重载——下一步组装系统提示时就是新内容。
+
+### 11.2 用工具改
+
+不想开编辑器就让模型改，用 `memory_note`：
+
+| action | 行为 |
+|---|---|
+| `read` | 返回 `{ok, content, chars, maxChars, truncated, originalChars, file}` |
+| `write` | 整份替换；`text` 传**空字符串**就清空，同时把文件删掉 |
+| `append` | 追加到末尾，自动补一个空行；原内容会先 trim |
+
+写超上限**不会抛错**，返回 `{ok:false, code:'MEMORY_BLOCK_TOO_LONG', chars, maxChars}`，文件保持原样。`read` 遇到超限文件会截断并带上说明：「…（记忆区已按上限截断，原有 N 字，上限 M 字）」。
+
+### 11.3 子代理只能读
+
+子代理（`session.header.origin === 'subagent'`）调 `read` 正常；调 `write` / `append` 返回 `{ok:false, code:'READ_ONLY_SESSION'}`，文件一个字节都不动。
+
+要记的内容请写进给主代理的答复里，由主代理写。
+
+> **为什么这层不用 `restrict`**：`tools.restrict({deny})` 是**按工具名**屏蔽的。J 组把 `memory_save` 对子代理整个藏掉，因为「子代理不该保存记忆」是全禁；记忆区是**半禁**（能读不能写），屏蔽 `memory_note` 会连 `read` 一起没掉。所以这一层放在工具内部按身份判断。详见 [IMPLEMENTATION §XIII](docs/IMPLEMENTATION.md)。
+
+### 11.4 写入是原子的
+
+写入先落到同目录的临时文件，再 `rename` 覆盖目标——读的一方不会看到写了一半的内容。写失败时临时文件会被清掉，原来的记忆区保持不变。
+
+### 11.5 和 `memory_save` 的分工
+
+| 想记的 | 用哪个 |
+|---|---|
+| 一次任务做了什么、什么结果 | `memory_save`（进库，可检索、会被淘汰） |
+| 长期要人随时改的偏好、约定、环境坑 | `memory_note`（记忆区，人可编辑、不会被淘汰） |

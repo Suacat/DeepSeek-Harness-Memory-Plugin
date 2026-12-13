@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../src/db.js'
+import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Search } from '../src/search.js'
 import { Writer } from '../src/evict.js'
 import { registerTools } from '../src/tools.js'
@@ -19,15 +20,25 @@ function world({ evictGraceDays = 7 } = {}) {
   search.rebuild()
   const writer = new Writer({ store, index: search, config, auditPath: join(dir, 'log', 'm.jsonl') })
   const tools = new Map()
+  const sections = []
   const ctx = {
     tools: { register: (def) => tools.set(def.name, def) },
-    systemPrompt: { section: () => {} },
+    systemPrompt: {
+      section: (spec) => {
+        sections.push(spec)
+        return () => {}
+      },
+      // The real resolver: `getSectionOrder` reads the official SECTION_ORDERS
+      // table, so tests catch a bogus slot name exactly like production does.
+      getSectionOrder: (name) => SystemPrompt.prototype.getSectionOrder.call(null, name),
+    },
   }
   registerTools({ ctx, store, search, writer, capture: { resumeLog: [] }, config })
   return {
     dir,
     store,
     tools,
+    sections,
     close() {
       store.close()
       rmSync(dir, { recursive: true, force: true })
@@ -110,6 +121,48 @@ test('memory_save rejects a missing required action before executing', async () 
   const w = world()
   try {
     await assert.rejects(() => w.tools.get('memory_save').execute({}, {}), /invalid arguments/)
+  } finally {
+    w.close()
+  }
+})
+
+// --- L: system sections follow the cookbook --------------------------------
+
+test('both sections set the four required registration fields', () => {
+  const w = world()
+  try {
+    assert.equal(w.sections.length, 2)
+    for (const spec of w.sections) {
+      assert.ok(spec.name, 'a stable namespaced name')
+      assert.equal(Number.isFinite(spec.order), true, `${spec.name} needs a finite order`)
+      assert.equal(spec.interpolate, false, `${spec.name} must set interpolate: false`)
+      assert.ok(typeof spec.replacement === 'string' && spec.replacement.trim(), `${spec.name} needs a replacement notice`)
+      assert.ok(typeof spec.retirement === 'string' && spec.retirement.trim(), `${spec.name} needs a retirement notice`)
+      assert.equal(spec.complete, undefined, 'plugins must not use complete: true')
+    }
+  } finally {
+    w.close()
+  }
+})
+
+test('the section order comes from a real named slot, not a bare number', () => {
+  const w = world()
+  try {
+    const expected = SystemPrompt.prototype.getSectionOrder.call(null, 'TOOL_REPORT')
+    assert.equal(Number.isFinite(expected), true, 'TOOL_REPORT must be a registered slot')
+    for (const spec of w.sections) assert.equal(spec.order, expected)
+  } finally {
+    w.close()
+  }
+})
+
+test('memory_note is registered alongside the four existing tools', () => {
+  const w = world()
+  try {
+    assert.deepEqual(
+      [...w.tools.keys()].sort(),
+      ['memory_note', 'memory_open', 'memory_recall', 'memory_save', 'memory_stats'],
+    )
   } finally {
     w.close()
   }

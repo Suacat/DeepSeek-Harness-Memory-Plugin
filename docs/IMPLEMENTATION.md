@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（14 个文件 / 157 条）
+### VI1 测试文件与用例（16 个文件 / 200 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -368,7 +368,9 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
 | `test/filter.test.mjs` | 16 | A1 六类前缀各自命中真实样本、A3 正文提及/其它 source/非文本块不误伤、回合级「一条真话即保留」、A2 开关、过滤后不落库但有 `filtered_turn` |
 | `test/conclude.test.mjs` | 25 | B 组五级证据各自命中（提交括号/提交中文/路径/patch 头/退出码）、助手话作为证据、H1 前缀、H3 截断不吃前缀、helper 边界 |
-| **合计** | **157** | 无 `describe`、无 `skip`、无 `only` |
+| `test/block.test.mjs` | 17 | L1 码点计数（emoji 算 1、不劈开代理对）、L1 原子写（无 tmp 残留、失败保留旧内容）、L2 空串删文件、L2 截断带上限说明、路径解析 |
+| `test/note-tool.test.mjs` | 23 | L2 read/write/append、空串清空、上限拒绝与边界、L5 子代理只读（读正常、写/追加被拒且文件不变）、参数错误三码、`defineTool` 形状、P3 每步现读 |
+| **合计** | **200** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -877,3 +879,121 @@ const memories = need > 0
 | `hint` 提示 | `items/total/hint` 三态（`src/tools.js:192-195`） |
 
 **D2 无需改动。**
+
+---
+
+## XIII. 记忆区（L 组）
+
+### XIII.1 先纠正方案 §9.3 的一处错误：自造槽位名会让插件起不来
+
+方案 §9.3 写的是：
+
+```js
+order: ctx.systemPrompt.getSectionOrder('<具名槽位>'),   // 用具名槽位，不写裸数字
+```
+
+方向对（不要写裸数字），但照字面做会**在注册时抛错**。证据链：
+
+1. `SystemPrompt.getSectionOrder` 的实现就是查表（`packages/core/system-prompt/src/index.ts:576-578`）：
+   ```ts
+   getSectionOrder(name: PromptSectionOrderName): number {
+     return SECTION_ORDERS[name]
+   }
+   ```
+2. `SECTION_ORDERS` 只有 37 个**固定**槽位（`HARNESS_IDENTITY` … `DEPLOYMENT_PERSONA_SUFFIX`），里面**没有**「插件自定义」项。
+3. 传未登记的名字 → `undefined`。实测（`tmp/l-order.mjs`）：`getSectionOrder('PLUGIN_MEMORY')` 返回 `undefined`。
+4. `section()` 第一行就校验（`index.ts:353-355`）：
+   ```ts
+   if (!Number.isFinite(section.order)) {
+     throw new TypeError(`prompt section "${section.name}" order must be a finite number`)
+   }
+   ```
+
+**结论：槽位名必须从 `SECTION_ORDERS` 里挑一个现有的，不能自造。** 本实现用 `TOOL_REPORT`（2900）——它在所有 `TOOL_*` 段之后，正是工具用法说明该在的位置。全仓 grep 也印证了这个用法：所有插件（`MCP_SERVERS` / `FILE_REFERENCE` / `HARNESS_SOURCE` / `WEB_SURFACE` / `PTC_ONLY` / `TOOLS_SDK`）**都只取已登记的名字**。
+
+### XIII.2 四个必填项（cookbook 逐条对照）
+
+依据 `scratch/dsh-src/docs/cookbook/contributing-system-messages.zh.md`：
+
+| cookbook 行 | 要求 | 本实现 |
+|---|---|---|
+| `:76` | **每个新节都应显式设置 `interpolate: false`**；API 默认为 `true` 是兼容性遗留，省略可能替换 `{{name}}` 或因未知变量失败 | 两段都设 `interpolate: false`（`src/prompt.js`） |
+| `:30` | `export const inject = ['systemPrompt']` | `index.js:16` 已有（K 组加的） |
+| `:43` | `order` 必须是有限数值；第一方贡献应通过 `getSectionOrder()` 取所属位置 | 用 `TOOL_REPORT`，见 XIII.1 |
+| `:86` | 为每个节提供显式的 `retirement`，去除首尾空白后必须非空 | 两段都有中文 `retirement` |
+| `:74` | 提供 `replacement` 作为变更通知 | 两段都有中文 `replacement` |
+| `:98` | **强烈不建议插件使用 `complete: true`** | 未使用；测试断言 `spec.complete === undefined` |
+
+`MEMORY_SECTION`（原有的 `tool:memory`）此前**三项都没设**，本组一并补齐——它也是插件贡献的节，同样受这条官方要求约束。
+
+### XIII.3 P3「每步现读不缓存」怎么验的
+
+只测「读两次得到不同结果」不够——那可能来自重新读，也可能来自别的路径。做法是用**真** `SystemPrompt` 服务组装：
+
+```js
+const prompt = new SystemPrompt(ctx, {})
+prompt.section({ name: 'tool:memory-block', order: prompt.getSectionOrder('TOOL_REPORT'),
+                 text: () => clampBlock(readBlock(file), max).text, interpolate: false, … })
+
+writeFileSync(file, '第一版内容')
+const a1 = await prompt.assemble({})     // → 含「第一版内容」
+writeFileSync(file, '第二版内容（外部编辑器改的）')
+const a2 = await prompt.assemble({})     // → 含「第二版内容」，不含第一版
+```
+
+实测（`tmp/l-verify.mjs`，独立目录 `tmp/l-verify/`）：
+
+```
+textCallbacks = 2          ← 段回调被调了 2 次，不是缓存值
+a1HasV1 = true             ← 第一次组装拿到第一版
+a2HasV2 = true             ← 改文件后第二次组装拿到第二版
+a2HasV1 = false            ← 第一版已经不在了
+orderResolved = 2900       ← 具名槽位解析成功
+```
+
+另一条用例走文件系统证据：`statSync().mtimeMs` 在两次读之间变化，证明读的是盘不是快照。
+
+### XIII.4 为什么 L 组不用 `restrict`，而 J 组用了
+
+这是两组的关键差异，刻意不同：
+
+| | J 组 `memory_save` | L 组 `memory_note` |
+|---|---|---|
+| 规则性质 | **全禁**：子代理完全不该保存记忆 | **半禁**：能读，不能写 |
+| 手段 | `agent.ctx.tools.restrict({ deny: ['memory_save'] })` | 工具内部按 `header.origin` 判身份 |
+| 为什么 | 按工具名屏蔽正好；模型连尝试的机会都没有 | `restrict` 按**工具名**屏蔽，藏掉 `memory_note` 会连 `read` 一起没掉，违背「子代理能读不能写」 |
+| 兜底 | 工具内早退（`skipsSubagent`） | 同一层——身份判断就在执行入口 |
+
+一句话：**`restrict` 只能表达「这个工具整个不可见」，表达不了「这个工具的一半动作不可见」。** 能力边界是工具名，不是动作名。
+
+### XIII.5 模块与行为
+
+| 模块 | 内容 |
+|---|---|
+| `src/block.js` | `blockPath()` / `blockLength()`（码点）/ `readBlock()`（ENOENT → `''`；其它异常 → `''` + `BLOCK_READ_FAILED`）/ `writeBlock()`（tmp + rename；空串删文件）/ `clampBlock()`（超限截断 + 说明；`<= 0` 不限） |
+| `src/note-tool.js` | `memory_note` 的 `defineTool`；`noteAction()` 是纯函数式的执行体，四个错误码：`MEMORY_BLOCK_TOO_LONG` / `READ_ONLY_SESSION` / `TEXT_REQUIRED` / `BAD_ACTION` / `NO_BOT_DIR` |
+| `src/prompt.js` | `MEMORY_SECTION`（补齐三字段）+ `MEMORY_NOTE_SECTION`（新） |
+| `src/tools.js` | 两段都按 XIII.2 注册；注册 `memory_note` |
+
+**判定顺序**：`action` 合法性 → `dataDir` 可用性 → 子代理身份 → `text` 是否存在 → 上限。身份在前，所以子代理即使传超长文本也先拿到 `READ_ONLY_SESSION`（有用例锁住）。
+
+**原子写**：`writeBlock` 写 `<path>.<pid>.<ts>.tmp` 再 `renameSync`。失败时清掉临时文件并抛错，原文件不动。用例验了两件事：成功后目录里没有 `.tmp` 残留；写到不可能成功的路径时旧内容仍是旧内容。
+
+**为什么空串删文件而不是留空文件**：空文件也会让段返回 `''`（cookbook `:80` 说空节不贡献内容），但留着空文件会让人误以为「记忆区里还有东西」。删掉更明确。
+
+### XIII.6 L 组需求对照
+
+| 需求 | 落点 | 验证 |
+|---|---|---|
+| L1 码点计数 | `blockLength()` 用 `Array.from` | 「an emoji is one character」「never splits an emoji」 |
+| L1 原子写 | `writeBlock()` tmp + rename | 「no temp file survives」「a failed write leaves the old content intact」 |
+| L1 空串删文件 | `writeBlock()` | 「removes the file instead of leaving it empty」 |
+| L2 截断说明 | `clampBlock()` | 「is cut and explained」带原有/上限字数 |
+| L2 read 返回结构 | `runRead()` | 「read on a fresh install returns an empty block」 |
+| L3 system 段 | `tools.js` 注册 + `MEMORY_NOTE_SECTION` | 「both sections set the four required registration fields」 |
+| L4 常驻说明 | `MEMORY_NOTE_SECTION`（N1~N4） | 同上 + 「the section order comes from a real named slot」 |
+| L5 子代理只读 | `isSubagentSession()` | 「a subagent cannot write or append」「a subagent can read」 |
+| L6 配置三处 | `DEFAULTS` / `Config` / `client.js FIELDS` | `memoryBlockMaxChars` + `memoryBlockPath` |
+| P3 不缓存 | 段回调每步读盘 | XIII.3 的真服务组装实验 |
+| P4 空文件空串 | `readBlock()` ENOENT → `''` | 「a file deleted outside the plugin reads as empty」 |
+| P5 读失败告警 | `BLOCK_READ_FAILED` | 「an unreadable path reads as empty and logs」 |

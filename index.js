@@ -193,7 +193,7 @@ export function apply(ctx, rawConfig) {
     restrictSubagentTools(ctx, agent, logger)
   })
 
-  registerTools({ ctx, store, search, writer, capture, config, logger })
+  registerTools({ ctx, store, search, writer, capture, config: { ...config, dataDir }, logger })
 
   const counts = store.counts()
   logger.info('plugin_ready', {
