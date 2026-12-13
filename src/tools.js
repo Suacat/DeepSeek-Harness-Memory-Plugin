@@ -21,7 +21,7 @@ function requireAgent(exec) {
   return agent
 }
 
-export function registerTools({ ctx, store, search, writer, capture, config }) {
+export function registerTools({ ctx, store, search, writer, capture, config, logger = null }) {
   ctx.systemPrompt.section({
     name: MEMORY_SECTION.name,
     order: 900,
@@ -261,6 +261,9 @@ export function registerTools({ ctx, store, search, writer, capture, config }) {
         nextEvictCandidates: Math.min(nextEvictCount, eligible),
         recentEvictions: writer.recentEvictions(),
         resume: (capture.resumeLog ?? []).slice(-3),
+        // K8: triage entry point. Full history lives in log/events-*.jsonl.
+        recentErrors: logger?.recentErrors?.(5) ?? [],
+        errorCounts: logger?.errorCounts?.() ?? {},
         dbPath: store.dbPath,
       }
     },

@@ -34,7 +34,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1",
-    "@deepseek-ai/schemastery": "3.18.5"
+    "@deepseek-ai/schemastery": "3.18.5",
+    "@deepseek-ai/dsh-error": ">=0.2.2-rc.1"
   },
   "scripts": {
     "test": "node --test test/"
@@ -45,6 +46,7 @@
     "@deepseek-ai/cosmokit": "1.8.6",
     "@deepseek-ai/dsh-agent": ">=0.2.2-rc.1",
     "@deepseek-ai/dsh-brand": ">=0.2.2-rc.1",
+    "@deepseek-ai/dsh-error": ">=0.2.2-rc.1",
     "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1",
     "@deepseek-ai/dsh-ptc-runtime": ">=0.2.2-rc.1",
     "@deepseek-ai/dsh-sandbox": ">=0.2.2-rc.1",

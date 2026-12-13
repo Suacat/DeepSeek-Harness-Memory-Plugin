@@ -6,10 +6,15 @@ import { cosine, embed, quantize, tokenize } from './vector.js'
 const DAY = 86400000
 
 export class Search {
-  constructor(store, { dims = 384, recencyBoost = 0.15 } = {}) {
+  /**
+   * @param {object} [options.logger] structured logger from `src/log.js`,
+   *   injected rather than imported so the class has no global dependency
+   */
+  constructor(store, { dims = 384, recencyBoost = 0.15, logger = null } = {}) {
     this.store = store
     this.dims = dims
     this.recencyBoost = recencyBoost
+    this.logger = logger
     this.episodes = new Map()
     this.memories = new Map()
     this.epIndex = new Bm25Index()
@@ -72,7 +77,12 @@ export class Search {
       flush()
     }
     this.store.setMeta('embed_dims', this.dims)
-    console.log(`[dsh-memory] reindexed ${count} rows for dims=${this.dims} in ${Date.now() - started}ms`)
+    // K5: re-encoding is expensive; log how much of the corpus it touched.
+    this.logger?.info('reindexed', {
+      code: 'REINDEXED',
+      message: '向量维度变更，已全量重编码',
+      data: { rows: count, dims: this.dims, durationMs: Date.now() - started },
+    })
   }
 
   textOf(row) {

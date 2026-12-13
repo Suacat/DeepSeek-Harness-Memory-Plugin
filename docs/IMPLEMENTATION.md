@@ -3,6 +3,7 @@
 > 本文件写「代码实际怎么做」。改代码必须同步改这里。
 > 用法（四个工具、安装、配置、排错）看 [README](../README.md)；状态与下一步看 [GUIDE](../GUIDE.md)。
 > 最后核对：2026-12-13（改代码后要顺手改这里的行号）。核对方法：逐个文件读源码取行号。
+> 已落地：C 组（§VII，schema v2）与 K 组（§VIII，日志系统）。
 
 阅读方式：文中每个事实后面都给 `文件:行`，可直接跳过去看。
 凡带 **设计对照** 的段落，是这条设计相对最初那份 `OPERATIONS.md` 的差异说明（原文怎么说 → 现约定），按用户裁定分为四类：**文档过时**（原文写旧了，按代码补全）、**设计补全**（原文没说清，补齐约定，代码不动）、**设计更正**（原文写错了）、**设计变更 / 设计追认**（行为确实改了或被追认为正式设计）。
@@ -319,38 +320,37 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 - 正文内容：本段已落盘的 memory 原文；原文已回收时用 `## <title>\n（原文已回收）` 占位；`explicit_save` 额外把当前缓冲的转录接在后面（`src/capture.js:328-343`）。
 - journal **不是读取接口**：`src/journal.js` 只有 `append`，没有任何回读代码路径。
 
-### V2 三个落盘文件
+### V2 四个落盘文件
 
 | 文件 | 何时写 | 内容 | 轮转 |
 |---|---|---|---|
 | `<dataDir>/journal/YYYY-MM-DD[-N].md` | 每次建 episode 前 | 带时间戳的原文归档 | 有（按单文件大小换分片） |
 | `<dataDir>/log/maintenance.jsonl` | 每次非首写淘汰 | 一行一条 JSON 审计（字段见 IV4） | **无** |
-| `<dataDir>/log/plugin.log` | 每次插件激活 | 一行：ISO 时间 + `config={…}` + `resume scanned=N idle-closed=N` + `resumeLog` 全量 | **无** |
+| `<dataDir>/log/plugin.log` | 每次插件激活 | 一行：ISO 时间 + `config={…}` + `resume scanned=N` + `resumeLog` 全量 | **无** |
+| `<dataDir>/log/events-YYYY-MM-DD.jsonl` | 每次日志事件（K 组） | 一行一个结构化 JSON，字段见 §VIII | 有（按天轮转 + 14 天保留） |
 
-出处：journal 见 `src/journal.js:36`；`maintenance.jsonl` 见 `index.js:33` + `src/evict.js:142`；`plugin.log` 见 `index.js:83-97`。
+出处：journal 见 `src/journal.js:36`；`maintenance.jsonl` 见 `index.js` 的 `auditPath`；`plugin.log` 见 `index.js` 的 `appendFileSync(...'plugin.log'...)`；`events-*.jsonl` 见 `src/log.js`。
 
-`plugin.log` 里记录的配置只有 5 个数值：`capacity`、`budget`、`journalMax`、`dims`、`gap`（`index.js:87-91`），不写数据路径、不写记忆正文。
+`plugin.log` 里记录的配置只有 4 个数值：`capacity`、`budget`、`journalMax`、`dims`，不写数据路径、不写记忆正文。
 
-### V3 console 语句（8 处）
+### V3 console 语句（0 处）
 
-全部带 `[dsh-memory] ` 前缀，无结构化级别，无 `requestId` / `sessionId` 等 trace 字段：
+**没有了。** K 组把原来 8 处 `console.*` 全部换成结构化日志（`src/log.js`）与 Host 的 `ctx.logger`；
+`grep "console\." src/ index.js client.js` 现在为 0 命中。原来那 8 处分别落到：
 
-| 位置 | 级别 | 内容 |
-|---|---|---|
-| `index.js:70` | error | resume failed |
-| `index.js:74` | error | resume scan failed |
-| `index.js:101` | error | capture failed |
-| `index.js:109` | error | dispose failed |
-| `index.js:115` | log | `ready · db=… · entries=… · capacity=… · budget=… · journalMax=… · dims=… · resumed=…`（`gap=` 与 `idle-closed=` 已随 C1/C6 删除） |
-| `src/capture.js:400` | error | 采集侧各分支的日志（写失败、重试、pending 剩余、journal 失败等；`idle close failed` / `idle catch-up failed` / `idle reconcile failed` 三条随 C5 删除） |
-| `src/evict.js:39` | log | `capacity changed A -> B; alpha recomputed from cached g_avg` |
-| `src/search.js:75` | log | `reindexed N rows for dims=D in Xms` |
+| 原 console | 现在 |
+|---|---|
+| resume failed / resume scan failed / capture failed / dispose failed | `logger.error('RECOVERY_FAILED', { step: … })` |
+| `ready · db=…` 启动横幅 | 文件一侧 `logger.info('plugin_ready', …)`；控制台一侧 `hostLog.info(...)`（`ctx.logger` 无文件导出器，见 §VIII.3） |
+| capture 侧写失败 / pending | `MEMORY_WRITE_FAILED` / `MEMORY_PENDING` / `JOURNAL_APPEND_FAILED` / `EPISODE_WRITE_FAILED` |
+| `capacity changed A -> B` | `logger.info('capacity_changed', { from, to, alpha_before, alpha_after })` |
+| `reindexed N rows` | `logger.info('reindexed', { rows, dims, durationMs })` |
 
 ---
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（10 个文件 / 80 条）
+### VI1 测试文件与用例（11 个文件 / 96 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -364,7 +364,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/tools.test.mjs` | 3 | stats 保护期字段、非法 grace 回落、缺必填参数被拒 |
 | `test/vector.test.mjs` | 6 | 中文二元组、标识符拆分、hash 稳定、近义更近、量化保方向、空文本不出 NaN |
 | `test/db-schema.test.mjs` | 7 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写 |
-| **合计** | **80** | 无 `describe`、无 `skip`、无 `only` |
+| `test/log.test.mjs` | 16 | K1 字段齐全、K2/K9 码表遍历、未知码不丢、K3 短标签、K7 跨日与 14 天清理、K6 降级与 60 秒限频、K8 环形缓冲与计数 |
+| **合计** | **96** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -421,3 +422,123 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 `--dry-run` 只跑前置校验与幂等判断，报告条数、旧 trigger 分布、备份路径，**不写任何东西**。
 
 新表结构与 `src/db.js` 的建表语句一致（含 `conclusion TEXT`，为 H 组预留）；`fresh.db` 从零建出来不走迁移，直接就是目标结构。
+
+---
+
+## VIII. 日志系统（K 组，`src/log.js`）
+
+### VIII.1 结构：一个不依赖 `ctx` 的模块
+
+`src/log.js` 只导出工厂 `createLogger({ dir, now, retainDays, fallback })`，**不 import `ctx`、不持有模块级单例**。
+
+| 谁用 | 怎么拿到 logger |
+|---|---|
+| `index.js` | `createLogger({ dir: join(dataDir,'log'), fallback: hostLog })`，然后**构造时注入**给 `Search` / `Writer` / `Capture` / `registerTools` |
+| `test/log.test.mjs` | 直接 `createLogger({ dir: <临时目录>, now: () => 假时间 })` |
+
+**为什么不 import 一个全局单例**：`capture.js` / `evict.js` / `search.js` 都是普通 class，没有 `ctx`；模块级可变状态没有 owner，测试之间会互相污染，也会让「同一个进程里两个插件实例」共享同一份缓冲。所以一律**构造参数注入**，模块内部不保留跨实例状态。
+
+`fallback` 是唯一一处用到 Host 的地方，而且**是传进来的**，不是模块自己去取 `ctx.logger`。
+
+### VIII.2 级别与「级别不单独分文件」的取舍
+
+需求 K4 写「级别**决定落到哪个文件**」，K7 又要求「按天分文件」。两条放在一起会得到 `events-error-2026-12-13.jsonl` 之类的一堆文件，排查「某一时刻发生了什么」要跨文件按时间拼。
+
+**本组的选择**：一个文件 `events-YYYY-MM-DD.jsonl`，**用 `level` 字段区分**。理由：
+
+1. 按天轮转已经把「查某天」变成一次打开；
+2. 错误与它前后的 `info`（`capacity_changed`、`evict_run`）**在时间上是同一件事的两面**，拆开就会失去因果顺序；
+3. 真要只看错误，`Select-String '"level":"error"'` 或 `memory_stats.errorCounts` 就够。
+
+这是需求内部冲突，按「统一文件 + level 字段」落地，**不算偏离**。
+
+| 级别 | 判定 | 落到 `level` |
+|---|---|---|
+| `error` | 用户能感知的功能坏了（写 memory 两次都失败、建 episode 失败、恢复失败） | `"error"` |
+| `warn` | 可自愈（journal 写失败、pending 还没补完、日志自身写失败） | `"warn"` |
+| `info` | 正常关键动作（激活、容量变更、淘汰执行、重编码） | `"info"` |
+
+### VIII.3 双通道与降级
+
+| 通道 | 谁写 | 作用 |
+|---|---|---|
+| 文件 `events-*.jsonl` | `src/log.js` 的 `appendFileSync` | 排查主体，字段最全 |
+| `ctx.logger`（`hostLog`） | `index.js` 把 `ctx.logger('dsh-memory')` 作为 `fallback` 传入 | **只做降级**：文件写不进去时发一条，60 秒限频；外加一条 `ready` 横幅镜像到控制台 |
+
+`ctx.logger` 的官方实现只有 console 导出器，没有文件导出器，所以「控制台那一路」天然存在，「落盘那一路」由插件自己补——这也是为什么降级消息走 `ctx.logger` 而不是再 `console.error`。
+
+写失败路径：`appendFileSync` 抛错 → `degrade()` → 距上次降级不足 `FALLBACK_THROTTLE_MS`（60 秒）就静默丢弃 → 否则 `fallback.error(text)` 并计数。**任何情况下 `write()` 都不向外抛**，调用方（记忆写入）不受影响。
+
+### VIII.4 记录字段（K1）
+
+| 字段 | 说明 |
+|---|---|
+| `ts` | UTC ISO 时间 |
+| `pid` / `version` | 进程号与插件版本（`LOG_VERSION`，与 package.json 对齐） |
+| `level` | `error` / `warn` / `info` |
+| `event` | 稳定事件名（错误码自带，也可显式覆盖） |
+| `code` | 错误码 / 状态码，见 VIII.5 |
+| `step` | 出在哪一步，如 `persist.attempt1`、`createEpisode.write` |
+| `session_id` | **会话后 6 位**短标签（`sessionTag()`），不写全 id |
+| `turn` / `project` | 有则带，没有为 `null` |
+| `message` / `impact` / `action` | 人话：是什么 / 影响什么 / 怎么办；错误码表里固定，可被调用方覆盖 |
+| `error` | 错误文本（`renderError()`；带 `code` 的错误会写成 `CODE: message`） |
+| 其余 | `info` 或 `extra.data` 里的数值字段平铺到顶层（如 `from` / `to` / `alpha_before`） |
+
+**不写**记忆正文与用户原文（K3）：模块里没有任何 `content` 字段的入口。
+
+### VIII.5 错误码表（K2 + K9）
+
+集中在 `src/log.js` 的 `ERROR_CODES`，**只增不减**；新增码必须同时补 `message` / `impact` / `action` / `level` / `event`，`test/log.test.mjs` 会遍历断言。写日志时遇到未登记的码不会丢，而是带 `unknown_code: true` 落盘，并在 `action` 里提示补表。
+
+| code | level | 场景 |
+|---|---|---|
+| `RECOVERY_FAILED` | error | resume / 事件派发 / dispose 抛错 |
+| `EPISODE_REATTACH_FAILED` | error | 重载后挂回 episode 失败 |
+| `MEMORY_WRITE_FAILED` | error | 写 memory 单次尝试失败（`data.attempt`） |
+| `MEMORY_PENDING` | warn | 两次都失败、进 pending 队列，或 flush 后仍有剩余 |
+| `JOURNAL_APPEND_FAILED` | warn | journal 追加失败 |
+| `EPISODE_WRITE_FAILED` | error | 建 episode 失败 |
+| `BLOCK_READ_FAILED` | warn | 读记忆区失败（L 组上线后启用） |
+| `LOG_WRITE_FAILED` | warn | 日志自身写失败（限频） |
+
+状态码 `STATE_CODES`：`capacity_changed` / `reindexed` / `evict_run` / `filtered_turn`。
+
+### VIII.6 关键状态落盘（K5）
+
+| 事件 | 时机 | 字段 | 出处 |
+|---|---|---|---|
+| `capacity_changed` | `Writer.syncCapacity()` 重算 α | `from`、`to`、`alpha_before`、`alpha_after`、`g_avg` | `src/evict.js` |
+| `reindexed` | `Search.reindex()` | `rows`、`dims`、`durationMs` | `src/search.js` |
+| `evict_run` | `Writer.write()` 每次 | `n`、`eligible`、`planned`、`deleted`（条数）、`entries`、`alpha`、`kind` | `src/evict.js` |
+| `filtered_turn` | A 组过滤命中 | `rule`、`session_id`、`turn` | **本组只留接口**：`logInfo('filtered_turn', …)` 可正常写出，capture 里未接 |
+
+### VIII.7 轮转与保留（K7）
+
+- 文件名 `events-${dayStamp(now)}.jsonl`，`dayStamp()` 用**本地日期**；每次写入前比较日期串，变了就切文件。
+- `prune()` 扫描 `dir` 下以 `events-` 开头、`.jsonl` 结尾的文件，`mtimeMs < now - retainDays*86400000` 就删；**同目录的 `maintenance.jsonl` / `plugin.log` 不在前缀内，永不被清理**。
+- 激活时调一次 `prune()`，删掉的文件名数量写进 `plugin_ready.pruned`。
+
+### VIII.8 排查入口（K8）
+
+`memory_stats` 增两字段：
+
+- `recentErrors`：本次激活最近 5 条（环形缓冲上限 20），每条只带 `ts/code/event/step/impact/action/level`，**不含 error 原文**以免撑大返回；
+- `errorCounts`：本次激活按 `code` / `event` 聚合的计数。
+
+历史全量在 `events-*.jsonl`，README §8.4 给了三条命令。
+
+### VIII.9 K 组需求对照
+
+| 需求 | 落点 | 验证 |
+|---|---|---|
+| K1 单条自带完整判据 | `ERROR_CODES` + `baseRecord()` + 每类记录的固定字段 | `log.test.mjs`「an error record is one JSON line with all K1 fields」 |
+| K2 稳定错误码覆盖所有 catch | 8 个码；`capture.js` 5 处 catch + `index.js` 4 处 + `log.js` 自身降级 | 遍历断言 + 各 catch 已替换 |
+| K3 定位字段、不写正文 | `sessionTag()` 只取后 6 位；`pid`/`version`/`turn`/`project` | 「session_id is a six-character tag」 |
+| K4 分级 | `error`/`warn`/`info` 三档，见 VIII.2 | 记录里的 `level` |
+| K5 关键状态带数值 | 四类事件，见 VIII.6 | `tmp\k-verify*` 实跑 |
+| K6 写日志失败不打断 | `write()` 永不抛；降级限频 60 秒 | 「a failing log write degrades…」「logger without a fallback…」 |
+| K7 轮转与保留 | 按天切文件 + 14 天 `prune()` | 「crossing a date boundary」「startup pruning」 |
+| K8 排查入口 | `memory_stats.recentErrors` / `errorCounts` | 「recentErrors keeps the newest five」 |
+| K9 人话文案集中一处 | `ERROR_CODES[code].message/impact/action` | 「every ERROR_CODES entry carries…」 |
+| K10 不补记历史 | 第一次写入才创建文件，无回填逻辑 | 无回填代码路径 |

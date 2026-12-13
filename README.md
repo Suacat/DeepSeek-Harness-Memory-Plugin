@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：四个工具的用法、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 10 文件 80 条（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **11 文件 96 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -187,6 +187,8 @@
 | `nextEvictCandidates` | 本次真正可能处理的条数 = `min(nextEvictCount, evictableEntries)` |
 | `recentEvictions[]` | 本次插件激活内最近 5 次淘汰审计，每条含 `ts/alpha/gAvg/cutoff/n/eligible/planned/deleted/entries` |
 | `resume[]` | 最近 3 条会话恢复诊断（全量在 `log/plugin.log`） |
+| `recentErrors[]` | **本次激活最近 5 条**错误/告警，每条含 `ts/code/event/step/impact/action/level`；只看这一项就知道坏在哪、影响什么、怎么办（§8） |
+| `errorCounts` | 本次激活按 `code` 聚合的计数，如 `{"MEMORY_WRITE_FAILED": 2}`；历史全量查 `log/events-*.jsonl` |
 | `dbPath` | 数据库绝对路径 |
 
 ---
@@ -207,7 +209,8 @@
   locale/{en,zh}.json   Plugin Manager 里显示的名称与描述
   icon.svg              图标
   scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
-  test/*.test.mjs       10 个测试文件、80 条用例（只用于本地测试，Host 不加载）
+  src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
+  test/*.test.mjs       11 个测试文件、96 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -329,20 +332,23 @@ v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建
 
 ## 5. 依赖与测试环境
 
-运行时依赖只有两条 **peer**：
+运行时依赖有三条 **peer**：
 
 ```json
 "peerDependencies": {
   "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1",
-  "@deepseek-ai/schemastery": "3.18.5"
+  "@deepseek-ai/schemastery": "3.18.5",
+  "@deepseek-ai/dsh-error": ">=0.2.2-rc.1"
 }
 ```
+
+> `@deepseek-ai/dsh-error` 是 K 组之后才成为**运行时**依赖的：日志用它做错误分类（`HarnessError` 的 `code`），所以从 `devDependencies` 移到了 `peerDependencies`。在 K 组之前它确实没人用。
 
 - 插件以 `link:` 装进外部目录时，DSH 的 linked-root 解析只把 **`peerDependencies` 里列出的名字**映射到运行时安装的那一份；写成 `dependencies` 会落一份物理副本，反而不走映射。
 - **版本规则**：peer 必须覆盖当前运行时。当前运行时为 `0.3.0-rc.1`，本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`，够用；DSH 再升级后两处（运行版、工作副本）一起看，避免新运行时超出 peer 范围。
 
 > **设计对照**（原文见项目最初的 `OPERATIONS.md` §3.5）：原文写 peer 为 `"@deepseek-ai/dsh-tools": "0.2.1-rc.5"`，且「peer 版本必须**等于**运行时版本，否则兼容性预检会拒绝加载」→ 已过时，现规则是「peer 是**下界**，必须**覆盖**当前运行时」（`>=0.2.2-rc.1` 覆盖 `0.3.0-rc.1`）。别再照抄精确 pin：精确 pin 会在运行时每次升级时失效。
-- `devDependencies` 共 **19 个**包，只为本地单测：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
+- `devDependencies` 共 **20 个**包（含上面三个 peer 的本地副本），只为本地单测：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
 - 当前工作副本已有 `node_modules` 与 `pnpm-lock.yaml`（后者不进 git），可直接逐文件跑测试；需要重建依赖时：
 
 ```powershell
@@ -358,7 +364,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 80）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 96）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 7 / summarize 6 / tools 3 / vector 6 / db-schema 7 / log 16。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -393,3 +399,52 @@ cd projects\dsh-memory
 6. **`src/schema.js:7-9` 的注释已过时**（说 Host 会渲染 volatile 表单），改那个文件时顺手改注释。其余实现约束见 [IMPLEMENTATION §VI3](docs/IMPLEMENTATION.md)。
 
 > 证据看 `records\dsh-memory\evidence\`（含 2026-12-09 代码对齐与测试重跑），决策与迁移看 `records\dsh-memory\notes\`，工作区约定与项目索引看 [WORKSPACE.md](../../WORKSPACE.md)。
+
+---
+
+## 8. 日志
+
+插件有两路日志：**结构化文件日志**（自己落盘，给排查用）＋ **Host 的 `ctx.logger`**（降到宿主控制台，作兜底通道）。
+
+### 8.1 落盘位置与轮转
+
+| 项 | 取值 |
+|---|---|
+| 目录 | `<dataDir>/log`（不新增目录，与 `maintenance.jsonl`、`plugin.log` 同处） |
+| 文件 | `events-YYYY-MM-DD.jsonl`，**按本地日期分文件**，一行一个 JSON 对象 |
+| 轮转 | 每次写入前比较日期，跨天自动换到新文件 |
+| 保留 | 插件激活时扫描同前缀文件，删除 **超过 14 天** 的；`maintenance.jsonl` / `plugin.log` 不受影响 |
+| 写失败 | 降级到 `ctx.logger.error`，**60 秒内最多一条**；日志写不进去绝不影响记忆写入 |
+
+`dataDir` 按 §4.1 解析，所以本机就是 `C:\Users\13456\.dsh\engram\log\`；开发测试时把 `dataDir` 指到项目 `tmp\` 下即可，**不会碰到运行库的日志**。
+
+### 8.2 级别
+
+| 级别 | 含义 | 例子 |
+|---|---|---|
+| `error` | 用户能感知的功能坏了 | 写 memory 两次都失败、建 episode 失败 |
+| `warn` | 可自愈，稍后会补上 | journal 写失败、pending 队列还有没写成功的 |
+| `info` | 正常的关键动作 | 插件激活、容量变更、淘汰执行、向量重编码 |
+
+> **为什么级别不各自分文件**：需求里「级别决定落哪」和「按天轮转」互相冲突。按天已经足够切分，再按级别拆文件会让「排查某一时刻发生了什么」必须跨几个文件按时间拼；所以统一写 `events-YYYY-MM-DD.jsonl`，**用 `level` 字段过滤**。取舍写在 [IMPLEMENTATION §VIII.2](docs/IMPLEMENTATION.md)。
+
+### 8.3 字段
+
+每行固定带：`ts`（UTC ISO）、`pid`、`version`、`level`、`event`、`code`、`step`、`session_id`（会话后 6 位短标签，**不写全 id**）、`turn`、`project`、`message`、`impact`、`action`、`error`；`info` 记录再按类型追加数值字段。
+
+错误码 `ERROR_CODES` 集中维护在 `src/log.js`，每个码都配了固定的「是什么 / 影响什么 / 怎么办」；新增码必须同时补说明，测试会遍历断言。
+
+### 8.4 怎么查
+
+```powershell
+$log = "$env:DSH_HOME\engram\log"
+# ① 最近 5 条错误的完整上下文（含 impact / action）
+Get-Content "$log\events-$(Get-Date -Format yyyy-MM-dd).jsonl" | Select-String '"level":"error"' | Select-Object -Last 5
+# ② 按错误码统计今天各发生了几次
+(Get-Content "$log\events-$(Get-Date -Format yyyy-MM-dd).jsonl" | ConvertFrom-Json | Where-Object level -eq 'error') |
+  Group-Object code | Sort-Object Count -Descending | Select-Object Name, Count
+# ③ 追一个会话：按 session_id 短标签把它的全部记录串起来
+Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
+```
+
+更快的入口是 `memory_stats` 的 `recentErrors`（本次激活最近 5 条）与 `errorCounts`（按码计数）——不用打开文件就能判断要不要深查。

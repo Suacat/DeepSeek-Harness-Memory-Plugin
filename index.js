@@ -7,6 +7,7 @@ import { defaultDataDir, resolveConfig } from './src/config.js'
 import { Store } from './src/db.js'
 import { Writer } from './src/evict.js'
 import { Journal } from './src/journal.js'
+import { createLogger } from './src/log.js'
 import { Search } from './src/search.js'
 import { registerTools } from './src/tools.js'
 
@@ -21,8 +22,23 @@ export function apply(ctx, rawConfig) {
   if (!config.enabled) return
 
   const dataDir = config.dataDir || defaultDataDir()
+
+  // Structured file log (K). The Host logger is only the degradation channel:
+  // if the file cannot be written we say so once per minute instead of
+  // failing, because losing a log line must never cost a memory write.
+  const hostLog = typeof ctx.logger === 'function' ? ctx.logger('dsh-memory') : ctx.logger
+  const logger = createLogger({
+    dir: join(dataDir, 'log'),
+    fallback: hostLog,
+  })
+  const pruned = logger.prune()
+
   const store = new Store(join(dataDir, 'engram.db'))
-  const search = new Search(store, { dims: config.embedDims, recencyBoost: config.recencyBoost })
+  const search = new Search(store, {
+    dims: config.embedDims,
+    recencyBoost: config.recencyBoost,
+    logger,
+  })
   search.rebuild()
 
   const journal = new Journal({ dir: join(dataDir, 'journal'), maxBytes: config.journalMaxBytes })
@@ -31,6 +47,7 @@ export function apply(ctx, rawConfig) {
     index: search,
     config,
     auditPath: join(dataDir, 'log', 'maintenance.jsonl'),
+    logger,
   })
 
   const pressureOf = (session) => {
@@ -47,7 +64,7 @@ export function apply(ctx, rawConfig) {
     }
   }
 
-  const capture = new Capture({ store, writer, search, journal, config, pressureOf })
+  const capture = new Capture({ store, writer, search, journal, config, pressureOf, logger })
 
   // This plugin ships its own configuration page, so the Host must not
   // synthesize a settings form for it.
@@ -67,11 +84,11 @@ export function apply(ctx, rawConfig) {
       try {
         if (capture.resume(session)) resumed += 1
       } catch (error) {
-        console.error(`[dsh-memory] resume failed: ${error?.message ?? error}`)
+        logger.error('RECOVERY_FAILED', { step: 'apply.resume', error, sessionId: session.id })
       }
     }
   } catch (error) {
-    console.error(`[dsh-memory] resume scan failed: ${error?.message ?? error}`)
+    logger.error('RECOVERY_FAILED', { step: 'apply.resumeScan', error })
   }
 
   try {
@@ -98,7 +115,12 @@ export function apply(ctx, rawConfig) {
     try {
       capture.observe(session, event)
     } catch (error) {
-      console.error(`[dsh-memory] capture failed: ${error?.message ?? error}`)
+      logger.error('RECOVERY_FAILED', {
+        step: 'session/event',
+        error,
+        sessionId: session?.id,
+        data: { event_type: event?.type ?? null },
+      })
     }
   })
 
@@ -106,16 +128,36 @@ export function apply(ctx, rawConfig) {
     try {
       capture.dispose(session)
     } catch (error) {
-      console.error(`[dsh-memory] dispose failed: ${error?.message ?? error}`)
+      logger.error('RECOVERY_FAILED', {
+        step: 'session/disposed',
+        error,
+        sessionId: session?.id,
+      })
     }
   })
 
-  registerTools({ ctx, store, search, writer, capture, config })
+  registerTools({ ctx, store, search, writer, capture, config, logger })
 
-  console.log(
-    `[dsh-memory] ready · db=${store.dbPath} · entries=${store.counts().entries} · ` +
-    `capacity=${config.capacityBytes} · budget=${config.recallTokenBudget} · ` +
-    `journalMax=${config.journalMaxBytes} · dims=${config.embedDims} · ` +
-    `resumed=${resumed}`,
+  const counts = store.counts()
+  logger.info('plugin_ready', {
+    message: '插件已激活',
+    data: {
+      db: store.dbPath,
+      entries: counts.entries,
+      capacity: config.capacityBytes,
+      budget: config.recallTokenBudget,
+      journalMax: config.journalMaxBytes,
+      dims: config.embedDims,
+      resumed,
+      pruned: pruned.length,
+    },
+  })
+  // Console mirror: operators watch the Host console for the ready banner, and
+  // the file log above is the durable copy. `ctx.logger` has no file exporter
+  // installed, so the banner still has to be emitted here.
+  hostLog?.info(
+    `ready · db=${store.dbPath} · entries=${counts.entries} · ` +
+      `capacity=${config.capacityBytes} · budget=${config.recallTokenBudget} · ` +
+      `journalMax=${config.journalMaxBytes} · dims=${config.embedDims} · resumed=${resumed}`,
   )
 }

@@ -14,11 +14,17 @@ function clamp01(value) {
 }
 
 export class Writer {
-  constructor({ store, index, config, auditPath }) {
+  /**
+   * @param {object} options
+   * @param {object} [options.logger] structured logger from `src/log.js`;
+   *   injected rather than imported so the class never reaches for a global
+   */
+  constructor({ store, index, config, auditPath, logger = null }) {
     this.store = store
     this.index = index
     this.config = config
     this.auditPath = auditPath
+    this.logger = logger
     this.recent = []
     mkdirSync(dirname(auditPath), { recursive: true })
     this.syncCapacity()
@@ -34,12 +40,22 @@ export class Writer {
     if (gAvg === null) return
     const stored = this.store.getMeta('capacity_bytes', null)
     if (stored === this.config.capacityBytes) return
+    const alphaBefore = this.store.getMeta('alpha', null)
+    const alphaAfter = clamp01(gAvg / this.config.capacityBytes)
     this.store.setMeta('capacity_bytes', this.config.capacityBytes)
-    this.store.setMeta('alpha', clamp01(gAvg / this.config.capacityBytes))
-    console.log(
-      `[dsh-memory] capacity changed ${stored ?? '(unset)'} -> ${this.config.capacityBytes}; ` +
-      `alpha recomputed from cached g_avg`,
-    )
+    this.store.setMeta('alpha', alphaAfter)
+    // K5: capacity changes must be traceable from the log alone.
+    this.logger?.info('capacity_changed', {
+      code: 'CAPACITY_CHANGED',
+      message: '存储容量变更，α 已用缓存 g_avg 重算',
+      data: {
+        from: stored ?? null,
+        to: this.config.capacityBytes,
+        alpha_before: alphaBefore,
+        alpha_after: alphaAfter,
+        g_avg: gAvg,
+      },
+    })
   }
 
   /** Insert one row, running eviction first; `insideTx` shares the transaction. */
@@ -112,6 +128,20 @@ export class Writer {
     this.recent.push(record)
     if (this.recent.length > 20) this.recent.shift()
     this.audit(record)
+    // K5: every write records what the eviction pass planned and did.
+    this.logger?.info('evict_run', {
+      code: 'EVICT_RUN',
+      message: planned > 0 ? '淘汰已执行' : '本次无需淘汰',
+      data: {
+        n,
+        eligible,
+        planned,
+        deleted: deleted.length,
+        entries: N,
+        alpha,
+        kind,
+      },
+    })
     return record
   }
 

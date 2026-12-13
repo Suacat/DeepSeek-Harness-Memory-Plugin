@@ -12,13 +12,20 @@ function projectOf(cwd) {
 }
 
 export class Capture {
-  constructor({ store, writer, search, journal, config, pressureOf }) {
+  /**
+   * @param {object} [options.logger] structured logger from `src/log.js`.
+   *   Injected through the constructor instead of imported: `Capture` is a
+   *   plain class with no `ctx`, and a module-level singleton would be shared
+   *   state with no owner (see docs/IMPLEMENTATION.md §VIII).
+   */
+  constructor({ store, writer, search, journal, config, pressureOf, logger = null }) {
     this.store = store
     this.writer = writer
     this.search = search
     this.journal = journal
     this.config = config
     this.pressureOf = pressureOf
+    this.logger = logger
     this.sessions = new Map()
   }
 
@@ -95,7 +102,11 @@ export class Capture {
         attached += 1
       }
     } catch (error) {
-      log(`resume could not re-attach episodes: ${error?.message ?? error}`)
+      this.logger?.error('EPISODE_REATTACH_FAILED', {
+        step: 'resume.reattach',
+        error,
+        sessionId: session.id,
+      })
     }
     this.resumeLog.push({ tag, reason: 'ok', events: state.events.length, attached })
     if (this.resumeLog.length > 20) this.resumeLog.shift()
@@ -220,7 +231,13 @@ export class Capture {
     }
     if (!this.persistMemory(state, pending)) {
       state.pending.push(pending)
-      log(`memory write queued for retry: turn=${turn} session=${state.id}`)
+      this.logger?.warn('MEMORY_PENDING', {
+        step: 'finalize.queue',
+        sessionId: state.id,
+        turn,
+        project: state.project,
+        error: new Error('memory write failed twice; queued for retry'),
+      })
     }
     state.events = []
     state.episodes = []
@@ -239,7 +256,13 @@ export class Capture {
         state.written.add(pending.key)
         return true
       } catch (error) {
-        log(`memory write failed (attempt ${attempt + 1}/2): ${error?.message ?? error}`)
+        this.logger?.error('MEMORY_WRITE_FAILED', {
+          step: `persist.attempt${attempt + 1}`,
+          error,
+          sessionId: state.id,
+          turn: pending.key,
+          data: { attempt: attempt + 1, maxAttempts: 2, pending_key: pending.key },
+        })
       }
     }
     return false
@@ -253,7 +276,12 @@ export class Capture {
       if (!this.persistMemory(state, pending)) remaining.push(pending)
     }
     state.pending = remaining
-    if (remaining.length > 0) log(`pending memory writes: ${remaining.length}`)
+    if (remaining.length > 0) {
+      this.logger?.warn('MEMORY_PENDING', {
+        step: 'flushPending',
+        data: { remaining: remaining.length },
+      })
+    }
   }
 
   turnOf(events) {
@@ -338,7 +366,13 @@ export class Capture {
         blocks: blocks.length > 0 ? blocks : ['（本段暂无已落盘原文）'],
       })
     } catch (error) {
-      log(`journal append failed: ${error?.message ?? error}`)
+      this.logger?.warn('JOURNAL_APPEND_FAILED', {
+        step: 'writeJournal.append',
+        error,
+        sessionId: session.id,
+        project: state.project,
+        data: { trigger, blocks: blocks.length },
+      })
     }
   }
 
@@ -384,7 +418,13 @@ export class Capture {
         if (rows?.length > 0) this.store.linkEpisode(episode.id, rows.map((r) => r.id), now)
       })
     } catch (error) {
-      log(`episode write failed: ${error?.message ?? error}`)
+      this.logger?.error('EPISODE_WRITE_FAILED', {
+        step: 'createEpisode.write',
+        error,
+        sessionId,
+        project,
+        data: { trigger },
+      })
       return null
     }
     return episode
@@ -392,13 +432,5 @@ export class Capture {
 
   queueEpisode(state, episodeId) {
     if (episodeId && !state.episodes.includes(episodeId)) state.episodes.push(episodeId)
-  }
-}
-
-function log(message) {
-  try {
-    console.error(`[dsh-memory] ${message}`)
-  } catch {
-    /* ignore */
   }
 }
