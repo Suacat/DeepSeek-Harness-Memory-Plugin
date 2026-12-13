@@ -2,7 +2,7 @@
 
 > 本文件写「代码实际怎么做」。改代码必须同步改这里。
 > 用法（四个工具、安装、配置、排错）看 [README](../README.md)；状态与下一步看 [GUIDE](../GUIDE.md)。
-> 最后核对：2026-12-13（HEAD `e76c79a`）。核对方法：逐个文件读源码取行号，未运行测试。
+> 最后核对：2026-12-13（HEAD `685c896`；改代码后要顺手改这里的行号）。核对方法：逐个文件读源码取行号。
 
 阅读方式：文中每个事实后面都给 `文件:行`，可直接跳过去看。凡标 **⚠未记录** 的，是这次整理前文档里没有、但代码确实在做的事。
 
@@ -106,10 +106,10 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 | `idle_1h` | 三处入口：① 定时器到点 ② 新事件到达前检查空档 ③ 插件激活时重算 | `空闲 N 分钟` | `:163-176`→`:178-185`；`:188-197`；`:205-232` |
 | `context_pressure` | `turn/end` 后 `pressure.ratio >= config.pressureRatio` | `上下文占用 N%` | `:131-134` |
 | `max_tokens` | `turn/end` 的 `data.reason.kind === 'max-tokens'` | `达到输出上限` | `:127-129` |
-| `session_end` | `session/disposed` | `会话结束` | `src/index.js:112-118` → `src/capture.js:150` |
+| `session_end` | `session/disposed` | `会话结束` | `index.js:112-118` → `src/capture.js:150` |
 | `explicit_save` | 模型调用 `memory_save` | 传入的 `note` | `src/tools.js:105-113` → `src/capture.js:388-414` |
 
-**`context_pressure` 的依赖**：`pressureOf` 需要 Host 提供 `tokenMeter` 服务**且** session 有 `requestContext()?.contextWindow`，任一缺失直接返回 `null`，永不触发（`src/index.js:36-48`）。
+**`context_pressure` 的依赖**：`pressureOf` 需要 Host 提供 `tokenMeter` 服务**且** session 有 `requestContext()?.contextWindow`，任一缺失直接返回 `null`，永不触发（`index.js:36-48`）。
 
 **`idle_1h` 的 cutoff**：只有 `idle_1h` 会给 `unlinkedMemories` 传 `cutoff = now - gapMinutes`，其余触发传 `Infinity`（`:366`）。
 
@@ -154,14 +154,14 @@ PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
 
 ### II6 重载与重启不切段
 
-**`resume(session)`**（`:58-107`）在 `apply()` 激活时对每个在活会话跑一次（`src/index.js:67-72`）：
+**`resume(session)`**（`:58-107`）在 `apply()` 激活时对每个在活会话跑一次（`index.js:67-72`）：
 
 1. 取 `session.snapshotEvents()`，找**最后一个** `turn/end`（`:77-83`）；
 2. 之后还有事件且能找到 `turn/start`，才把这段尾部当作「进行中的回合」重放进缓冲（`:84-93`）；
 3. 用 `episodesSince(sessionId, startTime)` 把本回合已创建的 `explicit_save` 重新挂到 `state.episodes`（`:95-100`），回合结束时不会一分为二；
 4. 缓冲已有事件时不覆盖（`:90`）。
 
-`resumeLog` 保存诊断：`{tag, reason, extra}`，最多 20 条（`:59-65`）。reason 取值：`subagent` / `snapshot-threw` / `no-snapshot` / `empty-snapshot` / `no-open-turn` / `no-turn-start` / `buffer-not-empty` / `ok`。`memory_stats.resume` 只回最后 3 条（`src/tools.js:264`），`log\plugin.log` 存的是**当次全量**（`src/index.js:92`）。
+`resumeLog` 保存诊断：`{tag, reason, extra}`，最多 20 条（`:59-65`）。reason 取值：`subagent` / `snapshot-threw` / `no-snapshot` / `empty-snapshot` / `no-open-turn` / `no-turn-start` / `buffer-not-empty` / `ok`。`memory_stats.resume` 只回最后 3 条（`src/tools.js:264`），`log\plugin.log` 存的是**当次全量**（`index.js:92`）。
 
 **`reconcileIdle(session)`**（`:205-232`）：用会话事件最后一条的 `time` 重算空档——已超时就立刻补一条 `idle_1h`，未超时就按剩余时间重挂计时器。所以重启不会丢「该结的段」。
 
@@ -293,11 +293,11 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ---
 
-## V. 文件与日志（`src/journal.js`、`src/index.js`）
+## V. 文件与日志（`src/journal.js`、`index.js`）
 
 ### V1 journal
 
-- 位置：`<dataDir>/journal/`（`src/index.js:28`）。
+- 位置：`<dataDir>/journal/`（`index.js:28`）。
 - 文件名：当天 `YYYY-MM-DD.md`；超阈值依次 `YYYY-MM-DD-2.md`、`-3.md`…（`src/journal.js:21-23`）。日期取**块起点**的本地日期（`:7-11`、`:26`）。
 - 分片规则：**写入前**看目标文件当前大小，`>= journalMaxBytes`（默认 1 MiB）就换下一个分片，最多到 `-999`（`:29`）。所以**单次追加可让当前分片略超阈值**——这是阈值不是硬上限。
 - 块格式：`## <起> – <止> · session <id> · <project|global> · trigger=<trigger>` + 正文 + `\n\n---\n\n`（`:34-36`）。
@@ -313,9 +313,9 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `<dataDir>/log/maintenance.jsonl` | 每次非首写淘汰 | 一行一条 JSON 审计（字段见 IV4） | **无** |
 | `<dataDir>/log/plugin.log` | 每次插件激活 | 一行：ISO 时间 + `config={…}` + `resume scanned=N idle-closed=N` + `resumeLog` 全量 | **无** |
 
-出处：journal 见 `src/journal.js:36`；`maintenance.jsonl` 见 `src/index.js:33` + `src/evict.js:142`；`plugin.log` 见 `src/index.js:83-97`。
+出处：journal 见 `src/journal.js:36`；`maintenance.jsonl` 见 `index.js:33` + `src/evict.js:142`；`plugin.log` 见 `index.js:83-97`。
 
-`plugin.log` 里记录的配置只有 5 个数值：`capacity`、`budget`、`journalMax`、`dims`、`gap`（`src/index.js:87-91`），不写数据路径、不写记忆正文。
+`plugin.log` 里记录的配置只有 5 个数值：`capacity`、`budget`、`journalMax`、`dims`、`gap`（`index.js:87-91`），不写数据路径、不写记忆正文。
 
 ### V3 console 语句（9 处）
 
@@ -323,12 +323,12 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 | 位置 | 级别 | 内容 |
 |---|---|---|
-| `src/index.js:71` | error | resume failed |
-| `src/index.js:76` | error | idle reconcile failed |
-| `src/index.js:80` | error | resume scan failed |
-| `src/index.js:108` | error | capture failed |
-| `src/index.js:116` | error | dispose failed |
-| `src/index.js:122` | log | `ready · db=… · entries=… · capacity=… · budget=… · journalMax=… · dims=… · gap=… · resumed=… · idle-closed=…` |
+| `index.js:71` | error | resume failed |
+| `index.js:76` | error | idle reconcile failed |
+| `index.js:80` | error | resume scan failed |
+| `index.js:108` | error | capture failed |
+| `index.js:116` | error | dispose failed |
+| `index.js:122` | log | `ready · db=… · entries=… · capacity=… · budget=… · journalMax=… · dims=… · gap=… · resumed=… · idle-closed=…` |
 | `src/capture.js:488` | error | 采集侧各分支的日志（写失败、重试、pending 剩余、journal 失败等） |
 | `src/evict.js:39` | log | `capacity changed A -> B; alpha recomputed from cached g_avg` |
 | `src/search.js:75` | log | `reindexed N rows for dims=D in Xms` |
@@ -365,9 +365,9 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 和 `src/schema.js` 的 `Config`，`test/modules.test.mjs:38-44` 会拦住漂移。
 2. **volatile 与配置页同步**：能被在线调的字段在 `Config` 上加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项，否则界面上调不到。
-3. **表单不是 Host 生成的**：`src/index.js:54-60` 已 `settings.configure({ auto: false })`，表单完全由 `client.js` 注册。
+3. **表单不是 Host 生成的**：`index.js:52-60` 已 `settings.configure({ auto: false })`，表单完全由 `client.js` 注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`）。
 4. **`src/schema.js:7-9` 的注释已过时**：注释说「Host 把 volatile 字段暴露给 Plugins 页」，实际表单由 `client.js` 提供。改这个文件时顺手改注释。
 5. **peer 只在 linked 目录生效**：`@deepseek-ai/*` 靠 `package.json:35-38` 的 `peerDependencies` 映射到运行时那份；改成 `dependencies` 会落物理副本且缺 peer。
 6. **运行版是仓库外覆盖**：改完工作副本要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载，那里没有 git 历史。
 7. **`src/tools.js:25-29` 每次激活都注册 `tool:memory` 系统段**（文本在 `src/prompt.js:3-9`，order 900）。改提示词只需改 `src/prompt.js`。
-8. **`src/journal.js:14` 的 `maxBytes` 默认 512 MiB 是死值**：`src/index.js:28` 总是传 `config.journalMaxBytes`。
+8. **`src/journal.js:14` 的 `maxBytes` 默认 512 MiB 是死值**：`index.js:28` 总是传 `config.journalMaxBytes`。

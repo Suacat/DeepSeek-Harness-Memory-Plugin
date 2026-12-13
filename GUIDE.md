@@ -37,17 +37,17 @@ cd projects\dsh-memory
 
 ## 还差什么
 
-1. **保存后要重载才生效**：插件在激活时读一次配置，配置页的 `form.mutate` 只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。
-2. **peer 对齐要跟 DSH 升级一起看**：本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`；当前运行时已到 `0.3.0-rc.1`（`0.2.2-rc.5` 是更早的版本），DSH 再升级时两处一起看，避免新运行时超出 peer 范围。
+1. **保存后要重载才生效**：插件在激活时读一次配置，配置页保存（`client.js` 的 `controller.form.mutate`）只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。
+2. **peer 对齐要跟 DSH 升级一起看**：本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`；当前运行时是 `0.3.0-rc.1`，peer 范围覆盖得住；DSH 再升级时两处一起看，避免新运行时超出 peer 范围。
 3. **副本不会自动同步**：本目录改动不影响运行版；要更新运行版时，显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。
 4. **记忆区是需求、不是现状**：`memory_note` 工具与 `memory.md` 记忆区还没实现，需求见项目根的需求清单。
 
 ## 日志
 
-- **有没有**：有，但**不是统一日志系统**。三个落盘文件（`journal/`、`log/maintenance.jsonl`、`log/plugin.log`）+ 9 处 `[dsh-memory]` 开头的 `console` 输出。落盘代码见 `src/index.js:33`、`src/index.js:83-97`、`src/journal.js:36`；console 共 9 处（`src/index.js:71/76/80/108/116/122`、`src/capture.js:488`、`src/evict.js:39`、`src/search.js:75`）。
-- **落盘位置与轮转**：都在数据目录下——`journal\YYYY-MM-DD[-N].md` 有分片阈值 `journalMaxBytes`（默认 1 MiB，`src/journal.js:21-32`，单次追加可略超）；`log\maintenance.jsonl`（`src/evict.js:140-146`）与 `log\plugin.log`（`src/index.js:83-97`）都是**只追加、不轮转、无大小上限**。
-- **级别与关键字段**：没有级别概念。`maintenance.jsonl` 是结构化 JSONL，每次 α 淘汰一行：`ts`、`alpha`、`gAvg`、`cutoff`、`n`、`eligible`、`planned`、`deleted`、`entries`（`src/evict.js:101-111`；字段语义见 [IMPLEMENTATION §IV4](docs/IMPLEMENTATION.md)）。`plugin.log` 每次激活一行：ISO 时间 + `config={capacity,budget,journalMax,dims,gap}` + `resume scanned=N idle-closed=N` + 当次 `resumeLog` 全量（`src/index.js:86-92`）。console 是纯文本前缀，**没有 `requestId` / `sessionId` 等 trace 字段**。
-- **脱敏**：插件不做脱敏。`plugin.log` 只写 5 个数值配置，不写数据路径、不写记忆正文（`src/index.js:87-91`）；改 console 输出时不要把密钥或用户原文拼进去，记忆正文尤其不能打。
+- **有没有**：有，但**不是统一日志系统**。三个落盘文件（`journal/`、`log/maintenance.jsonl`、`log/plugin.log`）+ 9 处 `[dsh-memory]` 开头的 `console` 输出。落盘代码见 `index.js:28`（journal）、`index.js:33`（maintenance.jsonl）、`index.js:83-97`（plugin.log）、`src/journal.js:36`；console 共 9 处（`index.js:71/76/80/108/116/122`、`src/capture.js:488`、`src/evict.js:39`、`src/search.js:75`）。
+- **落盘位置与轮转**：都在数据目录下——`journal\YYYY-MM-DD[-N].md` 有分片阈值 `journalMaxBytes`（默认 1 MiB，`src/journal.js:21-32`，单次追加可略超）；`log\maintenance.jsonl`（`src/evict.js:140-146`）与 `log\plugin.log`（`index.js:83-97`）都是**只追加、不轮转、无大小上限**。
+- **级别与关键字段**：没有级别概念。`maintenance.jsonl` 是结构化 JSONL，每次 α 淘汰一行：`ts`、`alpha`、`gAvg`、`cutoff`、`n`、`eligible`、`planned`、`deleted`、`entries`（`src/evict.js:101-111`；字段语义见 [IMPLEMENTATION §IV4](docs/IMPLEMENTATION.md)）。`plugin.log` 每次激活一行：ISO 时间 + `config={capacity,budget,journalMax,dims,gap}` + `resume scanned=N idle-closed=N` + 当次 `resumeLog` 全量（`index.js:86-92`）。console 是纯文本前缀，**没有 `requestId` / `sessionId` 等 trace 字段**。
+- **脱敏**：插件不做脱敏。`plugin.log` 只写 5 个数值配置，不写数据路径、不写记忆正文（`index.js:87-91`）；改 console 输出时不要把密钥或用户原文拼进去，记忆正文尤其不能打。
 - **怎么查**：① `Select-String -Path "$env:DSH_HOME\engram\log\maintenance.jsonl" -Pattern '"planned":[1-9]'` 看真正删过东西的那几次；② `Get-Content "$env:DSH_HOME\engram\log\plugin.log" -Tail 20` 看激活与 resume 诊断；③ 在宿主控制台搜 `[dsh-memory]` 看运行期错误。按请求或会话串链路做不到（缺 trace 字段）。
 - **为什么只有这些（已交付 / 冻结）**：本工作副本只是运行版镜像，插件已安装并稳定运行。按 [WORKSPACE.md](../../WORKSPACE.md)「日志标准（第 21 条细则）」的「已交付 / 冻结」例外**不改造**——加结构化日志要同时改运行版并重载，收益低于牵动现役插件的风险；**再开发时**按标准补（JSONL 落盘、requestId / 会话字段、级别、脱敏、轮转）。
 
@@ -66,7 +66,7 @@ cd projects\dsh-memory
 清单：
 
 1. `plugin_manager { action: "list_plugins" }` 里 `@local/dsh-memory`（entry `include:dsh-memory`）为 enabled 且无 failed。
-2. 宿主日志出现 `[dsh-memory] ready · db=… · entries=…`（`src/index.js:122-127`）。
+2. 宿主日志出现 `[dsh-memory] ready · db=… · entries=…`（`index.js:122-127`）。
 3. `memory_stats` 的 `capacity` / `recallTokenBudget` / `journalMaxBytes` / `dbPath` 与预期一致。
 
 ## 风险 / 已知问题
@@ -86,7 +86,7 @@ cd projects\dsh-memory
 |---|---|
 | 本目录 `projects\dsh-memory` | **工作副本**，有独立 git 仓库；不是 profile 直接加载的目录 |
 | `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory` | **运行版**，`desktop` profile 的 `@local/dsh-memory` junction 指向它；无 git 历史，改动要手动覆盖 |
-| 数据目录 | 由 `DSH_HOME` 决定：设了就是 `%DSH_HOME%\engram`，没设就是 `~\.dsh\engram`（`src/config.js:58-60`、`src/index.js:23`）。本机 `DSH_HOME` 即 `C:\Users\13456\.dsh`，所以是 `C:\Users\13456\.dsh\engram`，内含 `engram.db` 与 `journal\`、`log\`。数据与代码副本无关。 |
+| 数据目录 | 由 `DSH_HOME` 决定：设了就是 `%DSH_HOME%\engram`，没设就是 `~\.dsh\engram`（`src/config.js:58-60`、`index.js:23`）。本机 `DSH_HOME` 即 `C:\Users\13456\.dsh`，所以是 `C:\Users\13456\.dsh\engram`，内含 `engram.db` 与 `journal\`、`log\`。数据与代码副本无关。 |
 
 ## 目录
 

@@ -11,7 +11,7 @@
 
 ## 1. 操作清单
 
-模型可见的工具共 4 个，全部注册在 Host 全局层（`src/tools.js:31/126/187/229`，统一注册于 `index.js:120`）：
+模型可见的工具共 4 个，全部注册在 Host 全局层（`src/tools.js:31/126/187/229`，由 `index.js:120` 的 `registerTools()` 统一挂载）：
 
 | 工具 | 作用 | 写库 | 会触发 α 淘汰 | 幂等 |
 |---|---|---|---|---|
@@ -262,7 +262,7 @@
 
 ### 4.1 数据目录
 
-`dataDir` 默认空串，解析顺序：设了 `DSH_HOME` → `%DSH_HOME%\engram`；没设 → `~/.dsh/engram`（`src/config.js:58-60`、`src/index.js:23`）。本机 `DSH_HOME` 即 `C:\Users\13456\.dsh`，数据在 `C:\Users\13456\.dsh\engram\`：`engram.db`（+ 运行期 `-wal`/`-shm`）、`journal\YYYY-MM-DD[-N].md`（内部归档，不是读取接口）、`log\maintenance.jsonl`（淘汰审计，一行一条 JSON）、`log\plugin.log`（每次激活一行）。后两个只追加、不轮转。
+`dataDir` 默认空串，解析顺序：设了 `DSH_HOME` → `%DSH_HOME%\engram`；没设 → `~/.dsh/engram`（`src/config.js:58-60`、`index.js:23`）。本机 `DSH_HOME` 即 `C:\Users\13456\.dsh`，数据在 `C:\Users\13456\.dsh\engram\`：`engram.db`（+ 运行期 `-wal`/`-shm`）、`journal\YYYY-MM-DD[-N].md`（内部归档，不是读取接口）、`log\maintenance.jsonl`（淘汰审计，一行一条 JSON）、`log\plugin.log`（每次激活一行）。后两个只追加、不轮转。
 
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION §I](docs/IMPLEMENTATION.md)。
 
@@ -289,7 +289,7 @@
 ### 4.3 配置页与生效时机
 
 - `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile，`enabled` 与 `dataDir` 不是。
-- `index.js:54-60` 已调用 `settings.configure({ auto: false })`，**Host 不会自动生成表单**；表单由 `client.js` 在 Plugins 页注册，字段清单在 `client.js:20-32`（11 项，与 volatile 字段一一对应）。
+- `index.js:52-60` 已调用 `settings.configure({ auto: false })`，**Host 不会自动生成表单**；表单由 `client.js` 在 Plugins 页注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js:20-32`（11 项，与 volatile 字段一一对应）。
 - `enabled` 与 `dataDir` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
 - 默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs:38-44` 有一条用例校验两者不漂移。
@@ -352,7 +352,7 @@ cd projects\dsh-memory
 
 1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 与 `src/schema.js` 的 `Config`，`test/modules.test.mjs:38-44` 会拦住漂移。
 2. **volatile 与配置页同步**：能被在线调的字段加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项，否则界面上调不到。
-3. **表单不由 Host 生成**：`index.js:54-60` 已关自动合成，改配置页只改 `client.js`。
+3. **表单不由 Host 生成**：`index.js:52-60` 已关自动合成，改配置页只改 `client.js`。
 4. **不要加 `dependencies`**：peer 之外再加依赖会落物理副本、缺映射，反而加载不了。
 5. **运行版是仓库外覆盖**：改完要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载；那里没有 git 历史，只改工作副本也不影响正在使用的记忆库。
 6. **`src/schema.js:7-9` 的注释已过时**（说 Host 会渲染 volatile 表单），改那个文件时顺手改注释。其余实现约束见 [IMPLEMENTATION §VI3](docs/IMPLEMENTATION.md)。
