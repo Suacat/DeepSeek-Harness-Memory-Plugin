@@ -1,0 +1,373 @@
+# dsh-memory 实现与行为契约
+
+> 本文件写「代码实际怎么做」。改代码必须同步改这里。
+> 用法（四个工具、安装、配置、排错）看 [README](../README.md)；状态与下一步看 [GUIDE](../GUIDE.md)。
+> 最后核对：2026-12-13（HEAD `e76c79a`）。核对方法：逐个文件读源码取行号，未运行测试。
+
+阅读方式：文中每个事实后面都给 `文件:行`，可直接跳过去看。凡标 **⚠未记录** 的，是这次整理前文档里没有、但代码确实在做的事。
+
+---
+
+## I. 数据模型
+
+### I1 四张表
+
+| 表 | 一行代表 | 关键约束 |
+|---|---|---|
+| `episodes` | 一次「总结触发」 | `trigger` 五值 CHECK（`idle_1h` / `context_pressure` / `max_tokens` / `session_end` / `explicit_save`）；`outcome` 三值 CHECK |
+| `memories` | 一段原文 + 它的摘要 | `(session_id, turn)` 部分唯一索引；`content_state` 三态 CHECK（`full` / `trimmed` / `never`） |
+| `episode_memory` | 多对多关联 | 复合主键 `(episode_id, memory_id)`，双侧 `ON DELETE CASCADE` |
+| `meta` | 全局计数器 | `k TEXT PRIMARY KEY, v TEXT NOT NULL`，值按 JSON 存 |
+
+原文：`src/db.js:10-33`（episodes）、`:38-61`（memories）、`:67-72`（episode_memory）、`:75`（meta）。
+
+### I2 索引 8 个
+
+| 索引 | 定义 | 为什么建 |
+|---|---|---|
+| `idx_ep_created` | `episodes(created_at DESC)` | 按时间列 episode |
+| `idx_ep_hits` | `episodes(hits, created_at)` | 淘汰排序第一键 |
+| `idx_ep_project` | `episodes(project, created_at DESC)` | 按项目 + 时间召回 |
+| `idx_mem_turn` | **唯一** `memories(session_id, turn) WHERE turn IS NOT NULL` | 一个回合只落一条；`turn` 为空的手工记录可重复 |
+| `idx_mem_hits` | `memories(hits, ts_end)` | 淘汰排序第一键 |
+| `idx_mem_project` | `memories(project, ts_end DESC)` | 按项目 + 时间召回 |
+| `idx_mem_time` | `memories(ts_end DESC)` | 按时间列 memory |
+| `idx_em_memory` | `episode_memory(memory_id)` | 反查「这条 memory 还挂在几个 episode 上」（级联回收判定） |
+
+原文：`src/db.js:34-36`、`:62-65`、`:73`。共 8 个具名索引。
+
+### I3 PRAGMA 与 meta 键
+
+**连接建立时设 4 条 PRAGMA**（`src/db.js:152-157`），`user_version` 单独一条（`:159-160`）：
+
+```sql
+PRAGMA journal_mode = WAL;      -- 读写不互斥；同时出现 engram.db-wal / engram.db-shm
+PRAGMA synchronous  = NORMAL;   -- WAL 下的折中
+PRAGMA foreign_keys = ON;       -- 级联删除生效（写的是 ON，不是 =1）
+PRAGMA busy_timeout = 5000;     -- 锁等待 5 秒
+PRAGMA user_version = 1;        -- 迁移版本，版本 < 1 时才写
+```
+
+> **⚠未记录**：整理前的 README 只写了 `journal_mode` / `foreign_keys` / `user_version` 三条，漏了 `synchronous` 与 `busy_timeout`，且把 `ON` 写成 `=1`。
+
+关闭时先 `PRAGMA wal_checkpoint(TRUNCATE)`（`src/db.js:165`），失败忽略。
+
+**meta 键 6 个**：
+
+| 键 | 写入点 | 读取点 |
+|---|---|---|
+| `g_avg` | `src/evict.js:57`、`:71` | `:33`、`:55`、`:104`；`src/tools.js:255` |
+| `alpha` | `src/evict.js:38`、`:58`、`:72` | `:62`、`:78`；`src/tools.js:236` |
+| `capacity_bytes` | `src/evict.js:37`、`:59`、`:73` | `:35`；`src/tools.js:249` |
+| `calls_since_avg` | `src/evict.js:60`、`:74`、`:97` | `:66`；`src/tools.js:237` |
+| `bytes_added_since_avg` | `src/evict.js:61`、`:75`、`:98` | `:67` |
+| `embed_dims` | `src/search.js:37`、`:74` | `:32` |
+
+值用 `JSON.stringify` 存、`JSON.parse` 读，解析失败回退原文（`src/db.js:190-204`）。
+
+### I4 字节计费
+
+| 字段 | 算法 | 出处 |
+|---|---|---|
+| `episodes.bytes` | `byteLength(summary) + byteLength(title) + embedDims + 256` | `src/capture.js:443-444` |
+| `memories.bytes` | 同上（摘要 + 标题 + 向量 + 256 开销） | `src/capture.js:273-277` |
+| `memories.content_bytes` | `byteLength(capped.text)`，回收时归零 | `src/capture.js:264`、`src/db.js:396` |
+| 写入时参与 `g_avg` 的量 | `row.addedBytes ?? row.bytes`；memory 的 `addedBytes = bytes + contentBytes` | `src/evict.js:47`、`src/capture.js:297` |
+| `memory_stats.bytes` | `SUM(episodes.bytes) + SUM(memories.bytes) + SUM(memories.content_bytes)`（三份分别求和） | `src/db.js:211-214` |
+| `entries` | `episodes 行数 + memories 行数` | `src/db.js:215` |
+
+**回收只清原文**：`content=NULL, content_state='trimmed', trimmed_at=?, content_bytes=0`，且只在 `content_state='full'` 时生效（`src/db.js:389-400`）。摘要与向量不动，所以「详细记忆被回收、摘要还在」是一次 UPDATE 而不是删行。
+
+---
+
+## II. 采集（`src/capture.js`）
+
+### II1 事件缓冲
+
+- 每个 session 一个 `state`，`state.events` 最多 `MAX_BUFFER_EVENTS = 4000` 条，超出丢最旧的（`:7`、`:119-121`）。重放时同样截断（`:92`）。
+- 同一条 memory 的写保护键是 `sessionId:turn`（`:253`），写过就不再写（`:254-258`）。
+
+### II2 什么事件会「结段」写 memory
+
+**⚠未记录**：整理前的 README 只写「每个回合结束（`turn/end`）写 1 条 memories」。实际有三条入口都会强制结段：
+
+| 触发 | 条件 | 出处 |
+|---|---|---|
+| `turn/end` | 正常路径 | `:124-126` → `finalize(session, state, false)` |
+| **`turn/start`** | **缓冲区非空**时强制结段 | `:116` → `finalize(session, state, true)` |
+| `session/disposed` | `dispose()` 先 flush pending 再强制 `finalize` | `:149`（强制） |
+
+后果：上一回合若没收到 `turn/end`（中断、崩溃、进程被杀），**下一回合开始时也会把那段落成一条 memory**；`finalize` 里用 `turnOf()` 回退找 turn 号（`:249`、`:346-353`），找不到就整段丢弃（`:250-251`）。
+
+### II3 五个 episode 触发
+
+| trigger | 时机 | `trigger_note` | 出处 |
+|---|---|---|---|
+| `idle_1h` | 三处入口：① 定时器到点 ② 新事件到达前检查空档 ③ 插件激活时重算 | `空闲 N 分钟` | `:163-176`→`:178-185`；`:188-197`；`:205-232` |
+| `context_pressure` | `turn/end` 后 `pressure.ratio >= config.pressureRatio` | `上下文占用 N%` | `:131-134` |
+| `max_tokens` | `turn/end` 的 `data.reason.kind === 'max-tokens'` | `达到输出上限` | `:127-129` |
+| `session_end` | `session/disposed` | `会话结束` | `src/index.js:112-118` → `src/capture.js:150` |
+| `explicit_save` | 模型调用 `memory_save` | 传入的 `note` | `src/tools.js:105-113` → `src/capture.js:388-414` |
+
+**`context_pressure` 的依赖**：`pressureOf` 需要 Host 提供 `tokenMeter` 服务**且** session 有 `requestContext()?.contextWindow`，任一缺失直接返回 `null`，永不触发（`src/index.js:36-48`）。
+
+**`idle_1h` 的 cutoff**：只有 `idle_1h` 会给 `unlinkedMemories` 传 `cutoff = now - gapMinutes`，其余触发传 `Infinity`（`:366`）。
+
+**没有可总结的记忆就不建 episode**：`rows.length === 0` 直接返回 `null`（`:368`）。
+
+### II4 摘要与原文
+
+**摘要**（`summarizeTurn`，`src/summarize.js:159-183`）：
+
+- `title` = 用户消息第一行截 40 字；无用户消息则「执行 <首个工具>」或「未命名任务」（`:172-173`）。
+- `action` = 用户消息截 100 字 + 「（运行 N 条命令，修改 M 个文件）」（`:167-174`）。
+- `flow` = 工具调用压成一步一句，去连续重复，最多 6 步（`:54-75`、`:162`）。
+- `outcome` 由 `turn/end` 的 reason 决定：`completed` → success（若有未恢复的工具错误则 partial）；`max-tokens` / `error` → failure；`aborted` → partial（`:77-106`）。
+- `summary` 总长截到 300 字（`:176`）；`tags` = 出现过的工具名，最多 6 个（`:178-182`）。
+- episode 摘要由 `mergeEpisode` 合并：flow 去重后最多 8 步、outcome 取最差、note 取最后一个失败（`:196-211`）。
+
+**原文**（`renderTranscript`，`src/summarize.js:109-136`）：每段 `## YYYY-MM-DD HH:mm:ss <标签>`，五类标签：
+
+| 标签 | 来源 |
+|---|---|
+| `用户` | `user/message` 的文本块 |
+| `助手` | `assistant/message` 的文本块 |
+| `工具 <name>` | `tool/call`，参数截 200 字放引用块 |
+| `结果` | `tool/result` 成功 |
+| `结果（失败）` | `tool/result` 且 `isError` |
+
+**工具结果的 400/800 预算**（`src/summarize.js:126-128`）：正文 ≤800 字符时保留前 400 + 其余全文；>800 字符时只保留头 400 + 尾 400，中间写成 `…（省略 N 字符）…`。所以 `memory_open` 能读回的「原文」对长工具输出**本身就只有两段**——这是设计，不是 bug。
+
+**原文整体上限**：`capText(text, detailMaxChars)`（默认 24000 字符），超出按 **头 60% / 尾 40%** 保留并插入 `…（省略 N 字符）…`（`src/summarize.js:139-147`，调用点 `src/capture.js:263`）。被截断时 `title` 追加「（已截断）」（`src/capture.js:287`）。
+
+**`detail` 的落点**：`memory_save` 传入的 `detail` 先进 `state.pendingDetail`（`src/capture.js:356-359`），回合结束时拼成 `## 补充说明（memory_save）` 追加到原文末尾（`:262`），然后**一起**受 `detailMaxChars` 截断。`detail` 不进检索索引。
+
+### II5 子代理
+
+判定只有一条：`session?.header?.origin === 'subagent' && !config.includeSubagents`（`:49-51`）。
+
+作用在三处：`observe` 直接返回不采集（`:111`）、`resume` 记 `subagent` 后返回 false（`:67`）、`reconcileIdle` 返回 false（`:206`）、`saveExplicit` 返回 `{episode:null, memoryIds:[], skipped:'subagent'}`（`:389-391`）；`dispose` 清状态不落库（`:143-147`）。
+
+`memory_save` 在工具层更早一步就短路（`src/tools.js:77-87`），返回 `{ok:true, skipped:true, reason:'subagent', episodeId:null, memoryIds:[]}`，**不写任何行**。
+
+> 整理前的 GUIDE 曾写「子代理 memory_save 会写空 summary」——那是旧版本行为；当前代码整条跳过（`src/tools.js:77-87`），不存在空 summary 落库路径。
+
+### II6 重载与重启不切段
+
+**`resume(session)`**（`:58-107`）在 `apply()` 激活时对每个在活会话跑一次（`src/index.js:67-72`）：
+
+1. 取 `session.snapshotEvents()`，找**最后一个** `turn/end`（`:77-83`）；
+2. 之后还有事件且能找到 `turn/start`，才把这段尾部当作「进行中的回合」重放进缓冲（`:84-93`）；
+3. 用 `episodesSince(sessionId, startTime)` 把本回合已创建的 `explicit_save` 重新挂到 `state.episodes`（`:95-100`），回合结束时不会一分为二；
+4. 缓冲已有事件时不覆盖（`:90`）。
+
+`resumeLog` 保存诊断：`{tag, reason, extra}`，最多 20 条（`:59-65`）。reason 取值：`subagent` / `snapshot-threw` / `no-snapshot` / `empty-snapshot` / `no-open-turn` / `no-turn-start` / `buffer-not-empty` / `ok`。`memory_stats.resume` 只回最后 3 条（`src/tools.js:264`），`log\plugin.log` 存的是**当次全量**（`src/index.js:92`）。
+
+**`reconcileIdle(session)`**（`:205-232`）：用会话事件最后一条的 `time` 重算空档——已超时就立刻补一条 `idle_1h`，未超时就按剩余时间重挂计时器。所以重启不会丢「该结的段」。
+
+**`checkIdleGap()`**（`:188-197`）：每个新事件进来先检查空档，跨过了就先补结段（进程睡眠/挂起的兜底）。
+
+### II7 写失败重试
+
+- 单条 memory 写入内部**重试 2 次**（`:319` 的 `for (attempt < 2)`），失败打 `memory write failed (attempt N/2)`（`:329`）。
+- 两次都失败就压进 `state.pending`，之后每个事件、`finalize`、`dispose` 都会尝试 flush（`:113`、`:244`、`:148`）。
+- pending 只在内存里；插件卸载时 `disposeAll()` 只 `flushPending`（`:234-239`），仍有失败的才打 `pending memory writes: N`（`:343`）。**进程被杀则整段丢失**。
+
+---
+
+## III. 检索（`src/search.js`、`src/rank.js`、`src/vector.js`）
+
+### III1 索引不含原文
+
+- 建索引用 `indexMemories()` 投影，SQL 里没有 `content` 列（`src/db.js:318-328`）。
+- `add()` 写入时把 `content` / `contentBytes` 置 `undefined`，并把新行的 `hits` 归一成 0（`src/search.js:96-98`）。
+- 索引文本 = `title` + `action|summary` + `flow` + `tags` + `project`（`src/search.js:78-82`）。
+
+### III2 分词
+
+`tokenize()`（`src/vector.js:24-49`）：
+
+- 拉丁：`/[a-z0-9_./\\-]+/` 取词，长度 <2 丢弃，再按 `._/\-` 与驼峰拆成子词（`:11-21`、`:29-35`）。
+- 中文：连续片段先切 **2-gram**、再切 **3-gram**（`:37-46`）。单字片段直接保留。
+- 全小写。没有词典、没有第三方分词。
+
+### III3 BM25
+
+`Bm25Index`（`src/rank.js:8-71`），参数 `K1 = 1.2`、`B = 0.75`（`:5-6`）：
+
+```
+idf(t)    = ln(1 + (N - df + 0.5) / (df + 0.5))
+score(d)  = Σ idf(t) · (f·(K1+1)) / (f + K1·(1 - B + B·|d|/avgdl))
+```
+
+排序同分时按 id 字典序（`:68`）。文档集是**内存 Map**，`add`/`remove` 增量维护 `df` 与 `totalLen`（`:22-46`）。
+
+### III4 向量
+
+`embed()`（`src/vector.js:76-91`）：签名特征哈希，落到 `dims` 个桶，符号由哈希高位的奇偶决定，权重按词频与文档频率：
+
+```
+weight(t) = (1 + ln tf) · ln(1 + N / (1 + df))
+```
+
+然后 L2 归一，量化成 int8 + 每向量一个 `scale`（`:94-107`）。余弦相似度按 int8 反解计算（`:117-131`）。`dims` 默认 384（`src/config.js:13`）。
+
+> 注意：这不是标准 idf，也不是语义向量；没有任何模型、不联网。
+
+### III5 融合与排序
+
+`query()`（`src/search.js:131-164`）：
+
+1. `filter()` 先按 project / since / until 圈定允许集合（`:118-128`）。**project 过滤会保留 `project IS NULL` 的全局行**：条件写作 `if (project && row.project && row.project !== project) continue`（`:122`）。
+2. 词法：BM25 取分 >0 的列表；向量：余弦 >0 的列表。
+3. **兜底阈值**：`if (lexical.length === 0 && bestCosine < 0.12) return []`（`:151`）——词法一条都没命中且最佳余弦低于 0.12 时直接返回空，避免噪声。**⚠未记录**：整理前文档没写这个 0.12。
+4. `rrf([lexical, vectorList])`，`k = 60`（`src/rank.js:74`）。
+5. 时间衰减：`score · (1 + recencyBoost · e^(-ageDays/30))`（`src/search.js:158-160`）。**⚠未记录**：整理前只写「× 时间衰减」，没有指数与常数。
+
+### III6 召回流程与 hits 语义
+
+`recall()`（`src/search.js:167-182`）：
+
+1. episodes 先按分数取 `slice(0, limit)`；
+2. 把被这些 episode 覆盖的 memory id 收进 `covered`；
+3. 剩余名额 `need = limit - episodes.length`，再用 memories 补位、跳过 `covered`。
+
+**`limit` 是两类合计**，不是各 `limit` 条。
+
+**hits 语义**（`src/tools.js:162-172`）：
+
+- `memory_recall` 只有**未被 token 预算截断**的卡片才 `bumpHits`（`:170-172` 用 `keptIds` 过滤）。**⚠未记录**：整理前的 README 写「返回的每条都会 hits += 1」，把被打进预算外的条目也算进去了。
+- `memory_open` 对自己返回的每个 memory id 全部 bump（`:224`）。
+- 自增只写库（`src/db.js:338-344`，同时写 `last_hit_at`），不回写内存索引；卡片里的 `hits` 是索引载入时（激活后新写入的行取写入时）的快照（`src/search.js:96-98`）。淘汰排序读库里的真实计数，所以排序不受影响。
+
+### III7 token 预算
+
+`estimateTokens()`（`src/rank.js:85-94`）：CJK 字符 1 个记 1 token，其余每 4 个字符记 1 token（向上取整）。**⚠未记录**：不是 BPE 计数，是按字符粗估。
+
+`withinBudget()`（`:97-106`）：顺序累加，**第一条无条件保留**，之后放不下就 `break`。所以单条卡片可能超过 `recallTokenBudget`（默认 5200）。
+
+`memory_recall` 每张卡片参与预算的文本 = `title + action + flow.join('')`（`src/tools.js:166-168`）。
+
+---
+
+## IV. 淘汰（`src/evict.js`）
+
+### IV1 首写与 α 缓存
+
+- **首写**：`meta.g_avg` 为 `null` 时只做插入 + 写 5 个 meta（`g_avg = 本条大小`、`alpha = clamp01(g_avg / capacityBytes)`、`capacity_bytes`、`calls_since_avg = 0`、`bytes_added_since_avg = 0`），返回 `{n:0, deleted:[], first:true}`。**不淘汰任何东西**（`:55-63`）。
+- **重算门槛**：`calls_since_avg >= max(1, ceil(N / 2))` 时才重算，`g_avg = bytes_added_since_avg / calls_since_avg`（`:69-76`）。所以 α 只在门槛处变。
+- **容量变化**：`syncCapacity()` 在构造（即激活）时跑，`capacity_bytes` 与当前配置不一致就只用缓存的 `g_avg` 重算 `alpha`，不动 `g_avg`（`:32-43`，构造调用 `:24`）。
+
+### IV2 条数与保护期
+
+```
+n       = floor(alpha · N + 1e-9)        // N = entries（episodes + memories 行数）
+cutoff  = now - evictGraceDays · 86400000
+planned = min(n, eligible)               // eligible = 可入队的行数
+```
+
+出处：`n` 见 `:79`；保护期见 `:83-86`；`planned` 见 `:87`。`evictGraceDays = 0` 时 cutoff 就是「现在」，等于关掉保护。
+
+保护期内的行**既不回收原文也不删行**，所以全部条目都在保护期内时 `planned = 0`，库可以暂时超过 `capacityBytes`。
+
+### IV3 两阶段淘汰
+
+- **命中 episode**：删 episode 行（`episode_memory` 靠 CASCADE 连带删），对因此变成「零引用」的 memory **先只回收原文**（`:121-128`）。
+- **命中 memory**：先 `trimMemory()`；返回 0（说明原文已被回收或从未写过）才 `deleteMemory()`（`:130-137`）。
+- 删 memory 时重算受影响 episode 的 `memory_count` 缓存（`src/db.js:402-411`）。
+
+所以一条记忆的生命周期是：`full` → `trimmed`（摘要还在、原文没了）→ 行删除。
+
+### IV4 审计
+
+每次非首写都产生一条审计记录（`:101-111`），字段：
+
+`ts`、`alpha`、`gAvg`、`cutoff`、`n`、`eligible`、`planned`、`deleted`（被处理行 id 数组）、`entries`。
+
+- 内存里留最近 20 条（`:112-113`），`memory_stats.recentEvictions` 只给最近 5 条（`:148-150`）。
+- 同时追加一行 JSON 到 `log/maintenance.jsonl`（`:140-146`），**永久累积、不轮转**。
+
+### IV5 一致性前提
+
+「episode 出保时它覆盖的 memory 必然也已出保」——episode 由 memory 触发产生，`created_at` 只会比成员的 `ts_end` 更晚。`turn/start` 强制结段（II2）会让 `created_at` 更晚，方向仍然安全。代码据此在删 episode 时不对流离 memory 额外判断保护期（`:121-127`）。
+
+---
+
+## V. 文件与日志（`src/journal.js`、`src/index.js`）
+
+### V1 journal
+
+- 位置：`<dataDir>/journal/`（`src/index.js:28`）。
+- 文件名：当天 `YYYY-MM-DD.md`；超阈值依次 `YYYY-MM-DD-2.md`、`-3.md`…（`src/journal.js:21-23`）。日期取**块起点**的本地日期（`:7-11`、`:26`）。
+- 分片规则：**写入前**看目标文件当前大小，`>= journalMaxBytes`（默认 1 MiB）就换下一个分片，最多到 `-999`（`:29`）。所以**单次追加可让当前分片略超阈值**——这是阈值不是硬上限。
+- 块格式：`## <起> – <止> · session <id> · <project|global> · trigger=<trigger>` + 正文 + `\n\n---\n\n`（`:34-36`）。
+- 写入时机：`closeEpisode` 与 `saveExplicit` **都先写 journal 再建 episode**（`src/capture.js:372` 早于 `:374`；`:398` 早于 `:400`）。
+- 正文内容：本段已落盘的 memory 原文；原文已回收时用 `## <title>\n（原文已回收）` 占位；`explicit_save` 额外把当前缓冲的转录接在后面（`src/capture.js:416-431`）。
+- journal **不是读取接口**：`src/journal.js` 只有 `append`，没有任何回读代码路径。
+
+### V2 三个落盘文件
+
+| 文件 | 何时写 | 内容 | 轮转 |
+|---|---|---|---|
+| `<dataDir>/journal/YYYY-MM-DD[-N].md` | 每次建 episode 前 | 带时间戳的原文归档 | 有（按单文件大小换分片） |
+| `<dataDir>/log/maintenance.jsonl` | 每次非首写淘汰 | 一行一条 JSON 审计（字段见 IV4） | **无** |
+| `<dataDir>/log/plugin.log` | 每次插件激活 | 一行：ISO 时间 + `config={…}` + `resume scanned=N idle-closed=N` + `resumeLog` 全量 | **无** |
+
+出处：journal 见 `src/journal.js:36`；`maintenance.jsonl` 见 `src/index.js:33` + `src/evict.js:142`；`plugin.log` 见 `src/index.js:83-97`。
+
+`plugin.log` 里记录的配置只有 5 个数值：`capacity`、`budget`、`journalMax`、`dims`、`gap`（`src/index.js:87-91`），不写数据路径、不写记忆正文。
+
+### V3 console 语句（9 处）
+
+全部带 `[dsh-memory] ` 前缀，无结构化级别，无 `requestId` / `sessionId` 等 trace 字段：
+
+| 位置 | 级别 | 内容 |
+|---|---|---|
+| `src/index.js:71` | error | resume failed |
+| `src/index.js:76` | error | idle reconcile failed |
+| `src/index.js:80` | error | resume scan failed |
+| `src/index.js:108` | error | capture failed |
+| `src/index.js:116` | error | dispose failed |
+| `src/index.js:122` | log | `ready · db=… · entries=… · capacity=… · budget=… · journalMax=… · dims=… · gap=… · resumed=… · idle-closed=…` |
+| `src/capture.js:488` | error | 采集侧各分支的日志（写失败、重试、pending 剩余、journal 失败等） |
+| `src/evict.js:39` | log | `capacity changed A -> B; alpha recomputed from cached g_avg` |
+| `src/search.js:75` | log | `reindexed N rows for dims=D in Xms` |
+
+---
+
+## VI. 契约与覆盖
+
+### VI1 测试文件与用例（9 个文件 / 74 条）
+
+| 文件 | 条数 | 覆盖什么 |
+|---|---|---|
+| `test/capture.test.mjs` | 16 | 回合落盘、失败标记、save 关联、子代理两态、写失败重试、idle 三入口、journal 顺序、dispose、resume 三态 |
+| `test/db.test.mjs` | 10 | 计数与字节、唯一约束、trim、级联、候选过滤与排序、`evictableCount`、hits 上限、meta 往返 |
+| `test/evict.test.mjs` | 15 | 首写、α 缓存、`floor(α·N)`、两阶段、episode 级联、容量重算、保护期 5 条、审计字段、grace 0 |
+| `test/modules.test.mjs` | 5 | 模块可加载、config 夹紧、Config 与 DEFAULTS 防漂移、volatile 分组、默认数据目录 |
+| `test/rank.test.mjs` | 6 | BM25 中文两字、多词排序、allowed 集合、RRF、token 估算、预算至少 1 条 |
+| `test/search.test.mjs` | 7 | episodes 优先、memory 补位、limit 名额、project 含全局、索引不含原文、维度变更重编码、无关查询返回空 |
+| `test/summarize.test.mjs` | 6 | 摘要结构、错误 → note、max-tokens/aborted、转录时间戳、capText、mergeEpisode |
+| `test/tools.test.mjs` | 3 | stats 保护期字段、非法 grace 回落、缺必填参数被拒 |
+| `test/vector.test.mjs` | 6 | 中文二元组、标识符拆分、hash 稳定、近义更近、量化保方向、空文本不出 NaN |
+| **合计** | **74** | 无 `describe`、无 `skip`、无 `only` |
+
+跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
+
+### VI2 测试没覆盖到的行为
+
+- `includeSubagents = true` 时子代理的**自动采集**路径（`observe`）没有用例，只有 `saveExplicit` 两态有（`test/capture.test.mjs:140-168`）。
+- `context_pressure` 与 `max_tokens` 两个 trigger 没有端到端用例。
+- `resumeLog` 的各 reason 分支只有 `ok` / `buffer-not-empty` / `no-open-turn` 间接覆盖。
+- `client.js`（配置页）没有任何测试。
+
+### VI3 改代码时要守的
+
+1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 和 `src/schema.js` 的 `Config`，`test/modules.test.mjs:38-44` 会拦住漂移。
+2. **volatile 与配置页同步**：能被在线调的字段在 `Config` 上加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项，否则界面上调不到。
+3. **表单不是 Host 生成的**：`src/index.js:54-60` 已 `settings.configure({ auto: false })`，表单完全由 `client.js` 注册。
+4. **`src/schema.js:7-9` 的注释已过时**：注释说「Host 把 volatile 字段暴露给 Plugins 页」，实际表单由 `client.js` 提供。改这个文件时顺手改注释。
+5. **peer 只在 linked 目录生效**：`@deepseek-ai/*` 靠 `package.json:35-38` 的 `peerDependencies` 映射到运行时那份；改成 `dependencies` 会落物理副本且缺 peer。
+6. **运行版是仓库外覆盖**：改完工作副本要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载，那里没有 git 历史。
+7. **`src/tools.js:25-29` 每次激活都注册 `tool:memory` 系统段**（文本在 `src/prompt.js:3-9`，order 900）。改提示词只需改 `src/prompt.js`。
+8. **`src/journal.js:14` 的 `maxBytes` 默认 512 MiB 是死值**：`src/index.js:28` 总是传 `config.journalMaxBytes`。
