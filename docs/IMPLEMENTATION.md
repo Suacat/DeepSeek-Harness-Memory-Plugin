@@ -350,28 +350,27 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（17 个文件 / 219 条）
+### VI1 测试文件与用例（16 个文件 / 197 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
-| `test/capture.test.mjs` | 15 | 回合落盘、失败标记、save 关联、子代理两态、写失败重试、idle/session_end 已移除（C1/C5）、journal 顺序、dispose 保底落盘但不建 episode（C7）、resume 三态 |
+| `test/capture.test.mjs` | 20 | 回合落盘、失败标记、save 关联、子代理两态、写失败重试、idle/session_end 已移除（C1/C5）、journal 顺序、dispose 保底落盘但不建 episode（C7）、resume 三态 |
 | `test/db.test.mjs` | 10 | 计数与字节、唯一约束、trim、级联、候选过滤与排序、`evictableCount`、hits 上限、meta 往返 |
 | `test/evict.test.mjs` | 15 | 首写、α 缓存、`floor(α·N)`、两阶段、episode 级联、容量重算、保护期 5 条、审计字段、grace 0 |
 | `test/modules.test.mjs` | 5 | 模块可加载、config 夹紧、Config 与 DEFAULTS 防漂移、volatile 分组、默认数据目录 |
 | `test/rank.test.mjs` | 6 | BM25 中文两字、多词排序、allowed 集合、RRF、token 估算、预算至少 1 条 |
-| `test/search.test.mjs` | 16 | episodes 优先、memory 补位、limit 名额、project 含全局、索引不含原文、维度变更重编码、无关查询返回空；D1 四条去重边界；H4 结论可检索且不重复索引 |
-| `test/summarize.test.mjs` | 6 | 摘要结构、错误 → note、max-tokens/aborted、转录时间戳、capText、mergeEpisode |
-| `test/tools.test.mjs` | 3 | stats 保护期字段、非法 grace 回落、缺必填参数被拒 |
+| `test/search.test.mjs` | 15 | episodes 优先、memory 补位、limit 名额、project 含全局、索引不含原文、维度变更重编码、无关查询返回空；D1 四条去重边界；H4 结论可检索且不重复索引 |
+| `test/summarize.test.mjs` | 11 | 摘要结构、错误 → note、max-tokens/aborted、转录时间戳、capText、mergeEpisode |
+| `test/tools.test.mjs` | 7 | stats 保护期字段、非法 grace 回落、缺必填参数被拒 |
 | `test/vector.test.mjs` | 6 | 中文二元组、标识符拆分、hash 稳定、近义更近、量化保方向、空文本不出 NaN |
-| `test/db-schema.test.mjs` | 11 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写；H4 两表都有可空 `conclusion`、写入可读回、不写时为 NULL |
+| `test/db-schema.test.mjs` | 14 | 空库建表后 `trigger` CHECK 为三值（C2）、`user_version=2`、三值可写两值被拒、四表八索引、PRAGMA、显式保存仍可关联、旧库版本不被回写；H4 两表都有可空 `conclusion`、写入可读回、不写时为 NULL |
 | `test/log.test.mjs` | 16 | K1 字段齐全、K2/K9 码表遍历、未知码不丢、K3 短标签、K7 跨日与 14 天清理、K6 降级与 60 秒限频、K8 环形缓冲与计数 |
 | `test/empty-episode.test.mjs` | 10 | J2 无内容返回 `NO_CONTEXT` 且不建行、J3 守卫触发 `EPISODE_EMPTY`、进行中回合仍可建、J4 原文被回收仍可建、J1 子代理早退与 `includeSubagents` 边界 |
 | `test/filter.test.mjs` | 16 | A1 六类前缀各自命中真实样本、A3 正文提及/其它 source/非文本块不误伤、回合级「一条真话即保留」、A2 开关、过滤后不落库但有 `filtered_turn` |
-| `test/conclude.test.mjs` | 25 | B 组五级证据各自命中（提交括号/提交中文/路径/patch 头/退出码）、助手话作为证据、H1 前缀、H3 截断不吃前缀、helper 边界 |
 | `test/block.test.mjs` | 17 | L1 码点计数（emoji 算 1、不劈开代理对）、L1 原子写（无 tmp 残留、失败保留旧内容）、L2 空串删文件、L2 截断带上限说明、路径解析 |
 | `test/note-tool.test.mjs` | 23 | L2 read/write/append、空串清空、上限拒绝与边界、L5 子代理只读（读正常、写/追加被拒且文件不变）、参数错误三码、`defineTool` 形状、P3 每步现读 |
-| `test/episode-conclusion.test.mjs` | 11 | H1b 汇总纯函数（顺序、跳过 NULL/空串、去重、null 而非空串、200 字截断不劈 emoji）、端到端（提交回合汇总、无结论留 NULL、中途保存后回填、索引同步、同结论去重） |
-| **合计** | **219** | 无 `describe`、无 `skip`、无 `only` |
+| `test/migrate-v3.test.mjs` | 6 | v2 库迁 v3：**episode_memory 行数前后一致**、逐行比对链接、结论全清、幂等、dry-run 不写、无表跳过、未来版本拒绝、v3 库跑 migrate-v2 退 0 |
+| **合计** | **197** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -722,93 +721,44 @@ finalize() → 已有 written 去重检查 → [A: classifyTurn 过滤] → 落 
 
 ---
 
-## XI. 摘要抽结论（B 组 + H1~H3，`src/conclude.js`）
+## XI. 程序抽结论（已删除，历史）
 
-### XI.1 先查证再写：真实事件与真实格式
+> **2026-12-14 起整个模块删除**（需求 N3）。现存代码里没有 `src/conclude.js`，`src/` 下 grep `conclude` / `mergeConclusions` 零命中。本节只留作历史，说明删掉的是什么、为什么删。
 
-写正则之前先把数据结构读明白（769 条 memory，`tmp\b-verify\engram.db` 快照）：
+### XI.1 原本的做法
 
-| 事实 | 形态 | 出处 |
-|---|---|---|
-| 工具调用事件 | `tool/call` → `data.name`、`data.arguments`（**JSON 字符串**）、`data.callId` | `src/summarize.js:119-121` 现有读法、`test/capture.test.mjs` 夹具 |
-| 工具结果事件 | `tool/result` → `data.message.{isError, content[], toolCallId}` | `src/summarize.js:122-124`、`:80`、`:85` |
-| 真实工具名（按出现次数） | `run_code` 3563 / `pwsh` 376 / `read` 175 / `memory_save` 57 / `apply_patch` 44 / `wait_agent` 28 / `subagent` 26 / `write` 24 / `edit` 24 / … | 库里 `## … 工具 <name>` 标签统计 |
-| git 提交 | `[master 1b7aab3] docs: …`（**短哈希总在**） | 58 条 memory 含此形态 |
-| 退出码 | `[exit code: N]` 25 次 / `exitCode: N` 7 / `exit code: N` 6 / `exit code N` 3 / `exitCode N` 2 | 五种都实现 |
-| 助手话里的提交 | `提交 \`5f48a15\`` 121 次、`提交 5f48a15` 77 次 | 同上 |
-| 失败结果 | `Error: code run failed (exception): ToolCallError: …` | 失败段落抽样 |
+`concludeTurn()` 从一回合的 `tool/call` + `tool/result` 事件里按五级优先级抽一句结论：
 
-**`flow` 字段不是原始工具结果**：它已被 `toolStep()` 压成「运行/读取/修改 + 参数首值」的人话。所以结论**不能**从 `flow` 抽，必须从逐条事件抽。
-
-### XI.2 五级证据（`concludeTurn`）
-
-| 级 | 提取器 | 规则 |
-|---|---|---|
-| 1 | `findCommit()` 的括号形式 | `/\[([\w./-]+) ([0-9a-f]{7,40})\]/` — 带分支名，最强 |
-| 2 | `findCommit()` 的 `commit <hash>` / `提交 <hash>` | 中文形态按「同一句、句号前」取 subject；括号紧跟哈希则是旁注，不取 subject；数字量词开头视为续句丢弃 |
-| 3 | `pathFromArgs()` | 键序 `path`/`file_path`/`filePath`/`target`/`filename`/`file`；`apply_patch` 读 patch 头的 `*** Update File:` |
-| 4 | `findExitCode()` + `failureReason()` | 五种退出码写法；`isError` 或 `code !== 0` 记失败；原因取首条非空、非退出码、非代码围栏的行 |
-| 5 | `firstSentence()` | 最后一条 `assistant/message` 的首句，≤80 字 |
-
-**第 1/2/3 级额外接受助手文本**：agent 常把 `git commit` 放进 `run_code`，工具返回的是程序自己的输出；它在收尾那句里才会写「提交 abc」。不加这条，实测 40 条里只有 8 条能抽到提交号。
-
-### XI.3 summary 的形状与长度（B2 / B5 / B6 / H1 / H3）
-
-```
-有结论： 结论：<结论体，≤200-3 字>；流程：…；结果：…
-无结论： <用户原话 100 字>（运行 N 条命令，修改 M 个文件）；流程：…；结果：…
-```
-
-| 约束 | 实现 |
+| 级 | 证据 |
 |---|---|
-| B1 title 不变 | 仍是用户原话首行 40 字（无用户话则 `执行 <工具>` / `未命名任务`） |
-| B2 不再用原话截断 | 有结论时 summary 以 `结论：` 开头，用户原话不进 summary |
-| B5 总长 | `SUMMARY_MAX_CHARS = 300`（**与 B 组之前一致**）。结论区 ≤200，尾部 `；流程…；结果…` 单独限 100（`TRAILING_MAX_CHARS`） |
-| B6 退回原话 | 五级证据全空时走 `legacy` 分支，**与旧实现逐字一致**；不渲染 `结论：` |
-| H1 | `conclusionLine()` 恒定加 `结论：` |
-| H3 | 结论体超 `200-3("结论：")` 字时截断并补 `…`，**前缀不动** |
+| 1 | 工具结果里的 `[master 1b7aab3] subject` 括号形式 |
+| 2 | `commit <hash>` / `提交 <hash>` 两种写法 |
+| 3 | 写文件工具（`write` / `edit` / `apply_patch`）的路径 |
+| 4 | 失败命令的退出码 + 首行原因（五种写法） |
+| 5 | 最后一条助手消息的首句 |
 
-`summarizeTurn()` 额外返回 `conclusion` 字段（结论体或 `null`），供上层将来落 H4 的独立列；**本组不建表列**，`src/db.js` 的建表语句没有 `conclusion`。
+外加 `mergeConclusions()`（把成员 memory 的结论拼成 episode 结论）与 `conclusionLine()`（加 `结论：` 前缀并截到 200 字）。
 
-### XI.4 H2：参与检索
+### XI.2 为什么删掉
 
-`search.js` 的 `textOf()` 已把 `memory.summary` 拼进索引文本，结论随 summary 入索引，无需改动。
-
-### XI.5 H1 实测
-
-把真实库里的 memory 用 `content`（带时间戳的转录）反解回事件，喂真 `summarizeTurn()`（脚本 `tmp\b-h1.mjs`，只读副本）：
-
-| 指标 | 值 |
+| 问题 | 具体表现 |
 |---|---|
-| 抽 20 条有工具产出的回合 | 结论非空 **19/20** |
-| 其中含提交号 / 路径 / 失败原因 | **16/20** |
-| 证据分布（20 条） | 提交 15 / 助手 3 / 路径 1 / 无 1 |
-| 扩充到 40 条 | 23/40（提交 19 / 助手 17 / 路径 3 / 无 1） |
+| **会猜错** | 任何 7–40 位十六进制都可能被当成提交号，`session_id="session-0f1e2d3c4b5a"` 这类也会命中 |
+| **和 AI 的话对不上** | 同一件事程序抽一遍、模型写一遍，两处说法不一致，检索时互相干扰 |
+| **要多养一段防重复逻辑** | `textOf()` 里曾有一判断「summary 已以 `结论：` 开头就跳过 conclusion 列」，就是为了避免同一句话索引两次 |
+| **结论本就不该由程序定** | 「这一段产出了什么」只有做这件事的模型知道，正则只能猜表面特征 |
 
-**达不到 100% 的原因**（逐条看过原文）：
+### XI.3 现在怎么做
 
-1. **1 条整回合没有任何工具产出**（只有 `create_goal`/`send_message` 这类非产出型调用），结论为空是对的；
-2. **3 条助手确实没提提交号也没提路径**，只说了「我漏了」「源码收到了」这类话。这是助手**没有产出可抽取的事实**，不是抽取规则的问题。
-3. 反解脚本本身有损耗：`content` 里的工具结果按 400/800 规则截断过，落在尾部的提交行可能已被省略。
+结论**只有一条来源**：模型调 `memory_save` 时通过 `conclusion` 参数自己写，原样存进 `episodes.conclusion`（N1/N2/N5）。没写就是 `NULL`，不补不猜。工具说明里写清了什么时候写、写多少字、不要写什么（N6）。
 
-> 结论：43 处可抽取证据都抽到了；剩下的不是「抽不到」，是「确实没有」。要再提高，只能改 prompt 让助手在收尾时规范写出提交号——那属于别的组的范围。
+### XI.4 保留的历史测量数据
 
-### XI.6 B 组与 H1~H3 需求对照
+H4 时期为了论证「不要在 summary 与 conclusion 里各存一份结论」做过实测：用真实库 200 条 summary 构造，重复进索引的 token 占 **32.13%**（4864 / 15139）。
 
-| 需求 | 落点 | 验证 |
-|---|---|---|
-| B1 title 不变 | `summarizeTurn()` 的 `title` 分支未改 | 「B1: the title stays the first line of the user text」 |
-| B2 结论进 summary | `conclusionLine()` + `trailing` | 「summary opens with the conclusion」 |
-| B3 有提交必有哈希 | `renderConclusion()` 的 commit 分支 | 「B3: a turn that commits carries the hash」 |
-| B4 失败带标记与片段 | `renderConclusion()` 的 failed 分支 | 「B4: a failed command shows the marker」 |
-| B5 总长上限 | `SUMMARY_MAX_CHARS = 300` + `TRAILING_MAX_CHARS = 100` | 「B5: never exceeds the existing 300」 |
-| B6 无工具退回原话 | `legacy` 分支 | 「B6: keeps the old user-text summary」 |
-| H1 结论前缀 | `conclusionLine()` | 「always starts with 结论：」 |
-| H2 参与检索 | 既有 `textOf()` | 见 XI.4 |
-| H3 ≤200 字加 `…` | `conclusionLine()` 的 `room` 计算 | 「cut to 200 chars with an ellipsis」 |
+这个数字现在不再约束任何代码——v3 之后 summary 不含结论、`memories` 也没有该列，重复的前提消失了。留在这里是因为它说明了那条设计判断的分量：**同一个事实存两份，检索权重就会翻倍**。
 
 ---
-
 ## XII. 召回按 episode 去重（D1）
 
 ### XII.1 结论：现有实现已经满足，**本组没改逻辑**
@@ -1001,7 +951,16 @@ orderResolved = 2900       ← 具名槽位解析成功
 
 ---
 
-## XIV. 结论列与迁移（H4~H7）
+## XIV. 结论列与迁移（H4~H7，部分已被 v3 取代）
+
+> **现状提醒（2026-12-14，schema v3）**：本节记录 H4~H7 当时的实现与迁移实测，其中三处已被 v3 取代，**不要照着写新代码**：
+>
+> 1. `memories.conclusion` 列已删除（N7），本节说的「两表都有 conclusion」不再成立；
+> 2. `textOf()` 的 `conclusionExtra()` 防重复索引逻辑已删（见 §XI.2 与 P5），现在只是 `row.conclusion ?? ''` 走 `filter(Boolean)`；
+> 3. 「episode 结论由成员汇总」已取消（N5），见 §XV。
+>
+> 仍然有效的部分：`episodes.conclusion` 这一列本身、两表两路径的迁移思路（`memories` 走 `ALTER TABLE` 或重建）、以及 §XIV.5 记录的**参数绑定 bug**——那条 bug 的教训（占位符数与参数数必须相等，且要有计数校验兜底）在 v3 迁移脚本里继续适用。
+
 
 ### XIV.1 设计决定：summary 不再携带完整结论
 
@@ -1109,76 +1068,153 @@ problems: ["idle_1h: 38 rows should carry the trigger_note marker, found 0"]
 
 ---
 
-## XV. episode 结论汇总（H1b）
+## XV. episode 结论的来源（H1b → N5）
 
-### XV.1 问题：H1 只做了一半，而且是时序导致的
+### XV.1 现状：只有 AI 直传
 
-H4 落地时 episodes.conclusion 有写入路径，上线后实测全是 NULL。查下来不是「忘了填」，而是两条路径各有原因，其中一条是真正的时序 bug：
+`episodes.conclusion` 的唯一来源是 `memory_save` 的 `conclusion` 参数：
 
-| 路径 | 现象 | 原因 |
-|---|---|---|
-| context_pressure / max_tokens 结段 | 正常 | finalize() 先把 memory 写进库，closeEpisode() 再读 unlinkedMemories()，结论已在 |
-| saveExplicit() 且回合已结束 | 正常 | 同样读已落盘的行 |
-| saveExplicit() 但回合进行中 | NULL，且永远补不上 | 见下 |
+```js
+// src/capture.js createEpisode()
+const conclusion = normalizeConclusion(override?.conclusion)
+```
 
-时序 bug 的完整链条（这是线上最常见的情形——模型在 turn/end 之前就调用 memory_save）：
+`normalizeConclusion()` 把非字符串、空串、纯空白一律变成 `null`（N2）。没有 `merged?.conclusion` 这一路——成员汇总已取消（N5）。
+
+### XV.2 为什么会走到这一步：一段弯路值得记
+
+H1b 时期曾经做过「episode 结论 = 成员 memory 结论汇总」，还专门修过一个**时序 bug**：
 
 ```
 turn 进行中
   └─ memory_save → saveExplicit()
-       rows = unlinkedMemories()  →  []        本回合 memory 还没落盘（J2 时就确认过）
-       createEpisode({ rows: [] })             episode 以 conclusion = NULL 出生
-            └─ queueEpisode(state, episode.id) 记下「回合结束后要回挂」
+       rows = unlinkedMemories() → []        ← 本回合 memory 还没落盘
+       createEpisode({ rows: [] })            ← 结论以 NULL 出生
 turn/end
   └─ finalize() → persistMemory()
-       linkEpisode(episodeId, [memory.id])     成员现在挂上去了
-       ↑ 但没有任何代码重算 episode.conclusion
+       linkEpisode(episodeId, [memory.id])    ← 成员挂上了
+       ↑ 当时没有任何代码重算 episode.conclusion
 ```
 
-结果：episode 一辈子保持 NULL，而它的成员明明有结论。
+当时的修法是加 `refreshEpisodeConclusion()`：成员回挂时重算并刷新。
 
-### XV.2 修法
+**v3 之后这套全部删除**，原因是前提变了：
 
-两处改动：
+- 成员 memory **不再有结论**（`memories.conclusion` 列已删，N7）；
+- 汇总的输入不存在了，刷新方法自然没有意义；
+- 结论由模型在 `memory_save` 当次写定，不存在「后到的成员改变结论」这回事。
 
-1. 汇总规则（conclude.js 的 mergeConclusions()）：成员的结论**去空 → 去重 → 按 ts_start 顺序用 `；` 连接 → 超 200 字按 H3 截断**。
-2. 回挂时刷新（capture.js 的 refreshEpisodeConclusion()）：在 persistMemory() 里 linkEpisode() 的**同一闭包内**调用，重算并写回，**同时 search.add('episode', row) 更新内存索引**——否则库里对了、检索用的还是旧嵌入。
+所以 **`persistMemory()` 现在只做 `linkEpisode()`，不再重算任何东西**。这不是妥协——已经没有「旧值」需要刷新。
 
-关键取舍：
+### XV.3 中途保存的 episode 是什么状态
 
-- 刷新放在 linkEpisode 之后、writer.write 的回调里，与挂载同命运：挂上了才算数；
-- 整个刷新包在 try/catch 里，失败只记 EPISODE_CONCLUSION_REFRESH_FAILED（warn）——**刚成功的 memory 写入不能因为汇总失败而回滚**；
-- setEpisodeConclusion() / episodeMemories() 加在 Store 上，与既有 refreshMemoryCount() 同一风格。
+模型常在 `turn/end` 之前就调 `memory_save`。这时：
 
-### XV.3 为什么不回退到 action
-
-成员都没结论时留 NULL，不回退到 action 或 title：
-
-- action 是「这一段讲了什么」的人话描述（可能是「你好；结果：成功」这类），长度与形态都跟结论不同；
-- conclusion 被 textOf() 拼进索引（H2）。把 action 塞进去等于**让同一段人话在 action 与 conclusion 里各索引一次**——正是 XIV.1 花力气避免的重复，重复率会被打回 30% 级别；
-- 检索侧无法区分「这是真结论」还是「这是我们凑的」，会让按 conclusion 做后续筛选（比如按提交号统计）失效。
-
-所以 mergeConclusions() 在没有可用成员结论时**明确返回 null**，测试里有一条专门断言 episode.conclusion === null，并同时断言它 !== ''、!== action。
-
-### XV.4 实测（tmp\h1b-verify\ 独立目录，同进程）
-
-| 场景 | 结果 |
+| 项 | 值 |
 |---|---|
-| 两个提交回合后显式保存 | 提交 aaa1111（master）：feat: 第一件；提交 bbb2222（master）：fix: 第二件，与成员结论逐条对得上 |
-| 中途保存 | 保存时 null → turn/end 后 提交 ccc3333（master）：feat: 中途，filledIn=true |
-| 中途保存后的索引 | search.episodes.get(id).conclusion 同样有值（索引已同步） |
-| 成员全无结论 | conclusion === null、!== ''、!== action；action 仍有值（纯聊天） |
-| 超长 | 199 个码点（含末尾 …），withinCap=true |
-| 汇总 | 4 个 episode：3 个有结论、1 个 NULL、**0 个空串**、**0 个等于 action** |
+| `episodes.conclusion` | **模型当次写的那句**（不是 NULL，除非它没写） |
+| 成员 memory | 还没有，`turn/end` 时才落盘并回挂 |
+| 结论会不会被改 | **不会**。成员是后到的，结论早已写定 |
 
-### XV.5 H1b 需求对照
+这与 H1b 时期「先 NULL、后回填」的行为不同，是 v3 的设计结果，不是 bug。
+
+### XV.4 N5 需求对照
 
 | 要求 | 落点 | 验证 |
 |---|---|---|
-| 取成员 memory 的 conclusion | mergeConclusions(rows) | 「joined in the order given」 |
-| 过滤 NULL 与空串 | mergeConclusions() 的 if (!text) continue | 「NULL and empty conclusions are skipped」 |
-| 去重 | seen Set | 「the same conclusion appears once」 |
-| 按 ts_start 顺序 | episodeMemories() 的 ORDER BY m.ts_start ASC；unlinkedMemories() 本就是该顺序 | 「earlier member comes first」 |
-| 超 H3 上限截断 | CONCLUSION_MAX_CHARS + code-point 切割 | 「cut to 200 characters with an ellipsis」 |
-| 成员都没结论留 NULL | return null | 「keeps NULL, never its action」 |
-| 不回填存量 | 无迁移脚本、无 UPDATE 全表 | 代码里没有任何回填路径 |
+| 只有 `override.conclusion` 一路 | `createEpisode()` 的 `normalizeConclusion(override?.conclusion)` | 「N2: a conclusion passed to saveExplicit lands in episodes.conclusion」 |
+| 没传就是 NULL | `normalizeConclusion()` 返回 `null` | 「N2: an omitted conclusion leaves episodes.conclusion NULL」 |
+| 空串也是 NULL | 同上（trim 后判空） | 「N2: an empty conclusion is NULL too」 |
+| 取消成员汇总 | `mergeEpisode()` 的 `conclusion: null`；`refreshEpisodeConclusion()` 已删 | 「N5: linking members later does not change an episode conclusion」 |
+| memory 不带结论 | 表结构无该列；`rowToMemory` 无该字段 | 「N5: a memory row never carries a conclusion」 |
+---
+
+## XVI. schema v3 与版本守卫
+
+### XVI.1 v3 改了什么
+
+| 项 | v2 | v3 |
+|---|---|---|
+| `memories.conclusion` | 有（TEXT，永远 NULL） | **无** |
+| `episodes.conclusion` | 有 | 保留（值由模型写） |
+| `user_version` | 2 | 3 |
+
+`SCHEMA_VERSION = 3`。空库 `CREATE TABLE` 出来即 v3 形状，四个索引不变。
+
+### XVI.2 构造函数为什么必须拒绝老库
+
+原来的实现是：
+
+```js
+this.db.exec(SCHEMA)                                    // CREATE TABLE IF NOT EXISTS
+const version = ...user_version
+if (version < SCHEMA_VERSION) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+```
+
+`CREATE TABLE IF NOT EXISTS` **不会改动已存在的表**。所以一个 v2 文件跑新代码时：表还是 v2 形状，但 `user_version` 被直接写成 3——库被**静默标记**成 v3，之后每次读都可能拿不到 `memories.conclusion`、或以为该有的列存在。
+
+现在的实现：
+
+| `user_version` | 行为 |
+|---|---|
+| 0 | 新文件，刚按当前形状建好 → 盖章 3 |
+| 1 / 2 | **关闭连接并抛错**，消息里给出 `node scripts/migrate-v3.mjs --db <path>`，**文件不动** |
+| > 3 | **关闭连接并抛错**，提示升级插件，**文件不动** |
+
+实测（`tmp/p6-guard.mjs`）：v2 库抛
+`dsh-memory: this database is schema v2, but this build needs v3. Run \`node scripts/migrate-v3.mjs --db <path>\` first ...`，且事后 `user_version` 仍是 2、`conclusion` 列仍在。
+
+### XVI.3 `migrate-v3.mjs` 的关键点
+
+**`DROP TABLE memories` 会级联清空 `episode_memory`。** 因为：
+
+```sql
+CREATE TABLE episode_memory (
+  episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+  memory_id  TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  ...
+)
+```
+
+`PRAGMA foreign_keys = ON` 时删父表会按 `ON DELETE CASCADE` 删子行。所以脚本：
+
+1. **事务外**先 `PRAGMA foreign_keys = OFF`
+2. 事务里重建 `memories`、清空 `episodes.conclusion`、盖版本号
+3. 事务后 `PRAGMA foreign_keys = ON`
+4. 后置检查**比对 `episode_memory` 的前后行数与逐行内容**，不等就判 `verification-failed`
+
+第 4 条是这段代码存在的主要理由——没有它，级联丢失在「条数对、integrity ok、外键 0 违规」的检查里查不出来。
+
+### XVI.4 v1 库的两个补充
+
+方案按「v2 → v3」写的，但实测发现 v1 库直接跑 `migrate-v3.mjs` 还有两处要处理：
+
+| 问题 | 处理 |
+|---|---|
+| v1 的 `episodes` **没有** `conclusion` 列，`UPDATE ... SET conclusion = NULL` 报 `no such column` | 先 `ALTER TABLE episodes ADD COLUMN conclusion TEXT`，再谈清空 |
+| 后置检查原来只查「值为 NULL」，没查列是否存在 | 改为先断言列存在，再断言全 NULL |
+
+**注意**：v1 库仍应先跑 `migrate-v2.mjs` 再跑 `migrate-v3.mjs`。`migrate-v3` 能容忍 v1 只是兜底，trigger 的 CHECK 收窄是 v2 的职责，v3 不管。
+
+### XVI.5 真实副本实测
+
+用 `tmp\db\engram.db` 的只读副本（769 memories / 252 episodes / 735 links）：
+
+| 场景 | 结果 |
+|---|---|
+| **正确链路** v1 → migrate-v2 → migrate-v3 | `memories 769 / episodes 252 / episode_memory 735` 三表**前后完全一致**；`integrity ok`、`fk 0` |
+| 迁移后结构 | `memories` 无 `conclusion`、`episodes` 有、`user_version = 3`、4 个 memory 索引都在 |
+| 存量结论 | 全部清成 NULL（迁移前 57 条旧 trigger 行也已归到 `explicit_save`） |
+| 幂等 | 第二次跑 `migrate-v3` 报 `already-migrated`，数据与结构不变 |
+| v3 库跑 `migrate-v2` | **返回 `already-migrated`，退出码 0**（验收标准 7） |
+| dry-run | `dry-run-ok`，文件一字节未改 |
+
+### XVI.6 关系：§XIV 里哪些还成立
+
+| §XIV 的说法 | v3 后 |
+|---|---|
+| `episodes.conclusion` 这一列 | 成立 |
+| 「两表都有 conclusion」 | **不成立**（`memories` 已删列） |
+| `textOf()` 拼 `conclusion` + `conclusionExtra()` 防重复 | **不成立**（只拼 `?? ''`，无跳过逻辑） |
+| 成员汇总 / 中途回填 | **不成立**（见 §XV） |
+| 迁移脚本的占位符 bug 教训 | 成立，v3 脚本沿用「计数校验」的做法 |

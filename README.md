@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **17 文件 219 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 197 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -227,9 +227,10 @@
   src/*.js              13 个模块（含 schema.js、prompt.js）
   locale/{en,zh}.json   Plugin Manager 里显示的名称与描述
   icon.svg              图标
-  scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
+  scripts/migrate-v2.mjs  迁移脚本（v1 → v2，人工确认后执行）
+ scripts/migrate-v3.mjs  迁移脚本（v2 → v3，删 memories.conclusion）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       17 个测试文件、219 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       16 个测试文件、197 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -275,29 +276,50 @@
 
 #### 数据库结构版本与迁移
 
-`src/db.js` 的 `SCHEMA_VERSION` 当前为 **2**：`episodes.trigger` 的 CHECK 只有三值（`explicit_save` / `context_pressure` / `max_tokens`），空库从零建出来就是新结构。
+`src/db.js` 的 `SCHEMA_VERSION` 当前为 **3**：
 
-**v2 还包含 H4 的 `conclusion` 列**：`episodes` 与 `memories` 两表都有 `conclusion TEXT`（可空）。v2 从未上线，所以这一列直接并入 v2，没有再升到 v3。
+| 版本 | 变化 |
+|---|---|
+| v2 | `episodes.trigger` 的 CHECK 收窄为三值（`explicit_save` / `context_pressure` / `max_tokens`）；`episodes` 加 `conclusion TEXT` |
+| v3 | **`memories.conclusion` 删除**；`episodes.conclusion` 保留（值由模型经 `memory_save` 写入） |
 
-v1 旧库（五值 CHECK，含 `idle_1h` / `session_end`）需要跑一次重建脚本。**先在副本上验，再对真库执行**：
+空库从零建出来就是 v3 结构。
+
+### 迁移顺序：先 v2 再 v3
+
+**v1 库不能跳过 v2 直接跑 v3**——trigger 的 CHECK 收窄是 v2 的职责，v3 不管它。
 
 ```powershell
-# 1) 只校验不写：报告条数、旧 trigger 分布、备份将落到哪
-& $node scripts\migrate-v2.mjs --db tmp\db\engram.db --dry-run
-# 2) 确认无误后对副本真跑（会先在 <dir>\backup\ 下留一份备份）
-& $node scripts\migrate-v2.mjs --db tmp\db\engram.db
+# 每个脚本都先 dry-run，再对副本真跑，最后才动真库
+& $node scripts\migrate-v2.mjs --db <库> --dry-run
+& $node scripts\migrate-v2.mjs --db <库>
+& $node scripts\migrate-v3.mjs --db <库> --dry-run
+& $node scripts\migrate-v3.mjs --db <库>
 ```
 
-**两张表走两条路径**：
+两个脚本都支持 `--dry-run`（只报告不写）与 `--no-backup`（跳过备份，不建议），都会先在 `<dir>\backup\` 留一份备份，都带事务与前后校验、都可重复执行（已迁移则跳过）。
 
-| 表 | 做法 | 原因 |
+### `migrate-v3.mjs` 做的三件事
+
+| # | 动作 | 说明 |
 |---|---|---|
-| `episodes` | **重建**（12 步） | SQLite 改不了已有 CHECK；顺带加 `conclusion` |
-| `memories` | **`ALTER TABLE ADD COLUMN`** | 没有 CHECK 要改，只加一列；不做多余的整表重建，少一次出错机会 |
+| 1 | **重建 `memories`**（12 步） | 去掉 `conclusion` 列 |
+| 2 | `episodes.conclusion` 清成 `NULL` | 旧值是程序猜的，不冒充模型写的；v1 库还要先补这一列 |
+| 3 | `PRAGMA user_version = 3` | |
 
-旧 `idle_1h` / `session_end` 行**不删**，改映射成 `explicit_save`，原值写进 `trigger_note`（`（旧自动结段：idle_1h）…`）以便溯源——迁移后会逐类核对带标记的行数必须等于迁移前的条数，对不上就判失败。
+> **最容易翻车的地方**：`episode_memory.memory_id` 有 `REFERENCES memories(id) ON DELETE CASCADE`。`PRAGMA foreign_keys = ON` 时 `DROP TABLE memories` 会**级联删掉 `episode_memory` 的全部行**。所以脚本在事务外先 `foreign_keys = OFF`、结束再 `ON`，并且后置检查会比对 `episode_memory` 的前后行数，不等就判失败并提示用备份恢复。
 
-带事务、迁移前后校验、可重复执行（已迁移则跳过）。**运行库请先停插件再执行**，回滚方式是用 `<dir>\backup\` 下的备份整体覆盖。
+### 版本守卫
+
+`Store` 构造函数**不会**替老库升级：
+
+| 库里 `user_version` | 行为 |
+|---|---|
+| 0（新文件） | 按当前形状建表并盖章 |
+| < 3 | **抛错**，提示先跑 `migrate-v3.mjs`，文件不动 |
+| > 3 | **抛错**，提示升级插件，文件不动 |
+
+以前只写 `user_version` 不改表，会把 v2 老库静默标成 v3。**运行库请先停插件再执行迁移**，回滚方式是用 `<dir>\backup\` 下的备份整体覆盖。
 
 ### 3.4 配置来源
 
@@ -397,7 +419,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 219）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 16 / summarize 11 / tools 6 / vector 6 / db-schema 11 / log 16 / empty-episode 10 / filter 16 / conclude 25 / block 17 / note-tool 23 / episode-conclusion 11。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 197）：block 17 / capture 20 / db-schema 14 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / modules 5 / note-tool 23 / rank 6 / search 15 / summarize 11 / tools 7 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -530,46 +552,37 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ---
 
-## 10. 摘要怎么生成（B 组）
+## 10. 摘要怎么生成
 
-一条 memory 的 `summary` 不是「用户原话截 100 字」，而是**先说这回合产出了什么**。
+一条 memory 的 `summary` 是**这一回合干了什么**的纯过程描述，**不含结论**：
 
-### 10.1 结论的五级证据
+```
+<用户原话前 100 字>（运行 N 条命令，修改 M 个文件）；流程：<若干步>；结果：<成功/失败/部分完成>
+```
 
-按强弱依次取；同一级里能取到的都填进去：
+- 总长 300 字上限（B5），超出按首尾保留截断。
+- 没有用户原话时退化成 `执行 N 次工具调用…`。
+- 用户原话**排在最前面**：人拿自己说过的话去搜最自然，这是召回的主要入口。
 
-| 级 | 证据 | 渲染成 |
+### 10.1 结论不在这里，也不由程序猜
+
+以前这里有「五级证据」——从工具结果里正则抽提交号、路径、退出码。**这套逻辑已整个删除**（schema v3，需求 N3）。
+
+程序猜出来的结论有两个问题：会猜错（正则匹配到的 7 位十六进制不一定是提交号），以及和 AI 自己写的那句经常对不上。现在结论**只有一条来源**：模型调 `memory_save` 时自己写进 `conclusion` 参数，原样存到 `episodes.conclusion`。详见 §12。
+
+### 10.2 为什么不把结论塞进 summary
+
+`summary` 与 `conclusion` 各司其职：
+
+| | `summary` | `episodes.conclusion` |
 |---|---|---|
-| 1 | 工具结果里的 `[master 1b7aab3] subject` | `提交 1b7aab3（master）：subject` |
-| 2 | 工具结果 / 助手话里的「提交 <hash>」 | `提交 5f48a15：…` |
-| 3 | 写文件工具（`write` / `edit` / `apply_patch`）的路径 | `改 …/src/a.js 等 3 个文件` |
-| 4 | 失败命令（`[exit code: 1]` 等五种写法都认） | `失败：[exit code: 1] <首行原因>` |
-| 5 | 以上都没有 → 最后一条助手消息的首句 | 那句话本身（≤80 字） |
+| 内容 | 干了什么：原话 + 流程 + 结果 | 产出了什么：一句话 |
+| 谁写 | 程序按规则拼 | **模型自己写**，程序不加工 |
+| 用途 | 列表里给人看，也是用户原话的检索入口 | 检索的核心命中依据 |
 
-### 10.2 summary 的形状
-
-```
-结论：<五级证据之一，≤200 字>；流程：<若干步>；结果：<成功/失败/部分完成>
-```
-
-- `结论：` 前缀恒在（H1），整行连同前缀不超过 200 字，超了在末尾加 `…`（H3）。
-- 剩余约 100 字留给 `；流程：…；结果：…`，总长仍是原来的 300 字上限（B5）。
-- 一个回合完全没有工具调用时保持原样：`<用户原话 100 字>；流程：…；结果：…`，不会硬造一个「结论：无」（B6）。
-
-### 10.3 为什么第 2 级要看助手自己的话
-
-真实会话里 agent 常把 `git commit` 放在 `run_code` 里跑，工具返回的是程序自己的输出，未必带 `[branch hash]`；而它在收尾那句里几乎总会写「提交 `abc1234`」。实测这个形态在库里出现 121 次（带反引号）+ 77 次（不带）。
-
-### 10.4 参与检索（H2）
-
-`summary` 本来就被 `search.js` 的 `textOf()` 拼进索引文本，所以结论里的提交号、路径直接可检索——用提交号或文件名当查询词就能召回对应条目。不需要额外改索引。
-
-### 10.5 实测（H1）
-
-抽 20 条有工具产出的真实回合：结论非空 19/20，含提交号/路径/失败原因 16/20。剩下 4 条是助手确实没提提交号也没提路径（其中 1 条整回合没有任何工具产出）。扩充到 40 条时是 23/40。详见 [IMPLEMENTATION §XI](docs/IMPLEMENTATION.md)。
+两者都存「结论」才叫重复。现在 summary 不含结论，`textOf()` 把它们拼进同一份索引文本也不会重复计数。
 
 ---
-
 ## 11. 记忆区（L 组）
 
 记忆区是一份**由人手工维护的 Markdown 文件**，每次请求都会作为系统提示的一段出现在模型面前。它不是数据库里的东西——你随手编辑它，下一步就生效。
@@ -618,47 +631,49 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ---
 
-## 12. 结论存在哪（H4）
+## 12. 结论存在哪
 
-每条 memory / episode 都有一个独立的 `conclusion` 列，存这一回合「产出了什么」——提交号、改动的路径、失败原因，或助手那句收尾话。
+结论**只存在于 episode 上**，`episodes.conclusion` 一列，由模型调 `memory_save` 时自己写。
 
-### 12.1 和 summary 是什么关系
+### 12.1 怎么产生
 
-| | `conclusion` 列 | `summary` 列 |
-|---|---|---|
-| 内容 | 完整结论，≤200 字 | 一行提要：`本回合：<结论开头>；流程：…；结果：…` |
-| 用途 | 结构化的结论，将来可按它筛选/展示 | 列表里给人看的一行 |
-| 长度 | 200 | 300（总长不变） |
+```
+模型调 memory_save({ action: "...", outcome: "success",
+                     conclusion: "提交 37b167a：删掉五级抽取，改由 conclusion 参数直传" })
+        │
+        └── 原样存进 episodes.conclusion（trim 后；不传/空串/纯空白 → NULL）
+```
 
-**summary 里不再有完整结论**，只保留开头一截作提要。这样同一段文字不会在两处各存一份。
+程序**不做任何加工**，也不补、不猜。没写就是 `NULL`。
 
-### 12.2 为什么不让 summary 带完整结论
+### 12.2 什么时候该写
 
-两处都存会让检索**把同一段话索引两次**：词法分数和向量权重都会翻倍，把「结论恰好匹配」的条目不公平地顶上去。在真实文本上量过，重复率约 **32%**。
+工具说明里写清了三件事：
 
-### 12.3 老数据怎么办
+1. **什么时候写**：这一段有可复述的产出——提交号、改了哪些文件、失败原因；
+2. **写多少**：一句话，≤200 字；
+3. **不要写什么**：流程。`steps` 里已经有了。
 
-H4 之前写入的行（以及更早版本拼出来的 summary）summary 可能以 `结论：` 开头、整段结论都在 summary 里。这类行 `conclusion` 为 `NULL`，**检索时直接吃 summary 里的文本**。
+### 12.3 memory 没有结论列
 
-`search.js` 的 `textOf()` 会自动判断：summary 以 `结论：` 开头或已经包含结论原文时，**不再**把 `conclusion` 列拼进索引。所以老的、新的两种数据都不会重复索引，也不需要回填。
+`memories` 表**没有** `conclusion` 列（schema v3 删掉了）。memory 是回合的自动产物，模型碰不到它，那一列从来只可能是 `NULL`，留着只会让人以为「memory 也会有结论」。
 
-### 12.4 迁移
+所以谈「结论」只在 episode 这一个层面。
 
-`conclusion` 列由 `scripts/migrate-v2.mjs` 一次性加到老库上（见 §4.3）。**脚本已就绪但尚未执行**，运行库目前仍是 v1 结构。
+### 12.4 参与检索
 
-### 12.5 episode 的结论从哪来（H1b）
+`search.js` 的 `textOf()` 把 `row.conclusion ?? ''` 拼进索引文本。memory 行没有这个键，取到 `''` 被 `filter(Boolean)` 丢掉——**不需要按表分支**。
 
-**memory 的结论来自它自己那一回合**（提交号 / 路径 / 失败原因 / 助手收尾话）。
+### 12.5 为什么删掉了程序抽取
 
-**episode 的结论来自它的成员 memory**：把成员的非空结论去重后、按时间顺序用 `；` 连起来，超过 200 字按 H3 截断。
+旧做法是从工具结果里正则抽五级证据（提交号 / 路径 / 退出码 / 助手首句）。问题：
 
-| 情况 | `episodes.conclusion` |
-|---|---|
-| 成员里有结论 | 汇总值，例如 `提交 aaa1111：feat: 一；提交 bbb2222：fix: 二` |
-| 成员都没结论（纯聊天回合） | **`NULL`** |
+- **会猜错**：任何 7–40 位十六进制都可能被当成提交号；
+- **和 AI 的话对不上**：同一件事两处说法不一致，检索时相互干扰；
+- 为了防重复索引，`textOf()` 里还养了一段判断（summary 已带 `结论：` 就跳过列），维护成本高。
 
-**成员都没结论时留 `NULL`，不回退到 `action`。** `action` 是「这一段讲了什么」的人话描述，长度和形态都跟结论不同；塞进 `conclusion` 会让检索把两种性质不同的文本混在一起算分。
+现在只留一条来源，上面三个问题一起消失。
 
-> **中途保存也正确。** 模型常在回合结束前就 `memory_save`，那一刻成员还都没落盘，episode 以 `NULL` 出生。等 `turn/end` 把 memory 写进去并回挂到该 episode 时，结论会被**重新汇总并刷新**——包括内存索引里的那份。所以不必担心「先保存的 episode 永远没有结论」。
+### 12.6 迁移
 
-**已有 episode 不回填**：H1b 之前建的 episode 保持 `NULL`，不写迁移脚本。
+`episodes.conclusion` 由 `scripts/migrate-v3.mjs` 保留（v1 库还要补这一列）；**所有存量 episode 的结论会被清成 `NULL`**——那些值是程序猜的，留着等于冒充模型写的。存量不回填。跑迁移的顺序见 §4.3。
