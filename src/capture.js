@@ -3,7 +3,7 @@
 import { basename } from 'node:path'
 import { classifyTurn } from './filter.js'
 import { newEpisodeId, newMemoryId } from './ids.js'
-import { capText, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
+import { capText, mergeConclusions, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
 
 const MAX_BUFFER_EVENTS = 4000
 
@@ -275,11 +275,12 @@ export class Capture {
   persistMemory(state, pending) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        this.writer.write('memory', pending.memory, () => {
-          for (const episodeId of pending.episodeIds) {
-            this.store.linkEpisode(episodeId, [pending.memory.id], pending.endedAt)
-          }
-        })
+      this.writer.write('memory', pending.memory, () => {
+        for (const episodeId of pending.episodeIds) {
+          this.store.linkEpisode(episodeId, [pending.memory.id], pending.endedAt)
+          this.refreshEpisodeConclusion(episodeId)
+        }
+      })
         state.written.add(pending.key)
         return true
       } catch (error) {
@@ -293,6 +294,37 @@ export class Capture {
       }
     }
     return false
+  }
+
+  /**
+   * Recompute an episode's `conclusion` from its current members (H1b).
+   *
+   * An episode created mid-turn is born before any memory exists, so its
+   * conclusion starts as `null`. Every member linked later calls this, which is
+   * what makes the value correct after `turn/end` — the common path, since the
+   * model usually saves before the turn ends.
+   *
+   * A failure here must not break the memory write that just succeeded, so it is
+   * logged and swallowed.
+   *
+   * @param {string} episodeId - episode whose members may have changed.
+   */
+  refreshEpisodeConclusion(episodeId) {
+    try {
+      const members = this.store.episodeMemories(episodeId)
+      const conclusion = mergeConclusions(members)
+      this.store.setEpisodeConclusion(episodeId, conclusion)
+      // Keep the in-memory index in step with the row, or retrieval would use
+      // the conclusion-less embedding until the next rebuild.
+      const row = this.store.getEpisode(episodeId)
+      if (row) this.search.add('episode', row)
+    } catch (error) {
+      this.logger?.warn('EPISODE_CONCLUSION_REFRESH_FAILED', {
+        step: 'refreshEpisodeConclusion',
+        error,
+        data: { episodeId },
+      })
+    }
   }
 
   /** Retry memories that could not be written earlier (disk full, lock, ...). */

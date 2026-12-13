@@ -275,6 +275,35 @@ export class Store {
       .run(episodeId, episodeId)
   }
 
+  /**
+   * Replace one episode's `conclusion` (requirement H1b).
+   *
+   * Needed because a `memory_save` that happens mid-turn creates the episode
+   * before its members exist; each member linked later must refresh the joined
+   * value, otherwise the episode keeps the `NULL` it was born with.
+   *
+   * @param {string} episodeId - episode to update.
+   * @param {string|null} conclusion - new value, or `null` to clear it.
+   */
+  setEpisodeConclusion(episodeId, conclusion) {
+    this.db
+      .prepare('UPDATE episodes SET conclusion = ? WHERE id = ?')
+      .run(conclusion ?? null, episodeId)
+  }
+
+  /** Member memories of one episode, ordered by `ts_start` (H1b's join order). */
+  episodeMemories(episodeId) {
+    return this.db
+      .prepare(
+        `SELECT m.* FROM memories m
+           JOIN episode_memory em ON em.memory_id = m.id
+          WHERE em.episode_id = ?
+          ORDER BY m.ts_start ASC`,
+      )
+      .all(episodeId)
+      .map(rowToMemory)
+  }
+
   // ---------------------------------------------------------------- reads
 
   getEpisode(id) {

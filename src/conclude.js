@@ -349,3 +349,49 @@ export function conclusionLine(conclusion) {
   const clipped = body.length > room ? `${body.slice(0, room - 1)}…` : body
   return `结论：${clipped}`
 }
+
+/**
+ * Summarize an episode's conclusion from its member memories (requirement H1b).
+ *
+ * Members contribute the conclusions they already have; the episode does not
+ * invent one. Rules, in order:
+ *   1. take each member's non-empty `conclusion`;
+ *   2. keep the first occurrence of each distinct text (a commit reported twice
+ *      is still one commit);
+ *   3. join in member order — callers pass rows already sorted by `ts_start`, so
+ *      the episode reads as a timeline;
+ *   4. cut to `CONCLUSION_MAX_CHARS` with `…`, the same rule as H3.
+ *
+ * **No member has a conclusion → `null`, never `''` and never `action`.**
+ * An episode's `action` is prose describing what the段 was about; storing it in
+ * `conclusion` would put a different kind of text behind the same field and make
+ * H2 retrieval behave unpredictably.
+ *
+ * @param {object[]} rows - member memories, sorted by `tsStart`.
+ * @returns {string|null} the joined conclusion, or `null` when there is none.
+ */
+export function mergeConclusions(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return null
+  const seen = new Set()
+  const parts = []
+  for (const row of rows) {
+    const text = typeof row?.conclusion === 'string' ? row.conclusion.trim() : ''
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    parts.push(text)
+  }
+  if (parts.length === 0) return null
+  const joined = parts.join('；')
+  if (blockPoints(joined) <= CONCLUSION_MAX_CHARS) return joined
+  return `${cutPoints(joined, CONCLUSION_MAX_CHARS - 1)}…`
+}
+
+/** Code-point length, so an emoji costs one character (matches block.js). */
+function blockPoints(text) {
+  return Array.from(String(text ?? '')).length
+}
+
+/** First `max` code points, never splitting a surrogate pair. */
+function cutPoints(text, max) {
+  return Array.from(String(text ?? '')).slice(0, Math.max(0, max)).join('')
+}

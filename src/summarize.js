@@ -1,6 +1,8 @@
 /** Deterministic, model-free summaries and timestamped transcripts. */
 
-import { concludeTurn, conclusionLine } from './conclude.js'
+import { concludeTurn, conclusionLine, mergeConclusions } from './conclude.js'
+
+export { mergeConclusions }
 
 const OUTCOME_RANK = { success: 0, partial: 1, failure: 2 }
 
@@ -265,9 +267,10 @@ export function mergeEpisode(rows) {
     flow,
     outcome: status,
     outcomeNote: note,
-    // H4: an episode whose turns committed something keeps the first such
-    // conclusion; the per-turn text is already in `action`/`flow`.
-    conclusion: [...rows].reverse().find((row) => row.conclusion)?.conclusion ?? null,
+    // H1b: the episode's conclusion is its members' conclusions joined in
+    // timeline order — `rows` arrives sorted by ts_start. `null` when no member
+    // has one; never fall back to `action` (see mergeConclusions).
+    conclusion: mergeConclusions(rows),
     summary: clip(`${action}${flow.length ? `；流程：${flow.join(' → ')}` : ''}；结果：${outcomeLabel({ status, note })}`, 300),
   }
 }

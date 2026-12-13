@@ -350,7 +350,7 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 
 ## VI. 契约与覆盖
 
-### VI1 测试文件与用例（16 个文件 / 208 条）
+### VI1 测试文件与用例（17 个文件 / 219 条）
 
 | 文件 | 条数 | 覆盖什么 |
 |---|---|---|
@@ -370,7 +370,8 @@ planned = min(n, eligible)               // eligible = 可入队的行数
 | `test/conclude.test.mjs` | 25 | B 组五级证据各自命中（提交括号/提交中文/路径/patch 头/退出码）、助手话作为证据、H1 前缀、H3 截断不吃前缀、helper 边界 |
 | `test/block.test.mjs` | 17 | L1 码点计数（emoji 算 1、不劈开代理对）、L1 原子写（无 tmp 残留、失败保留旧内容）、L2 空串删文件、L2 截断带上限说明、路径解析 |
 | `test/note-tool.test.mjs` | 23 | L2 read/write/append、空串清空、上限拒绝与边界、L5 子代理只读（读正常、写/追加被拒且文件不变）、参数错误三码、`defineTool` 形状、P3 每步现读 |
-| **合计** | **208** | 无 `describe`、无 `skip`、无 `only` |
+| `test/episode-conclusion.test.mjs` | 11 | H1b 汇总纯函数（顺序、跳过 NULL/空串、去重、null 而非空串、200 字截断不劈 emoji）、端到端（提交回合汇总、无结论留 NULL、中途保存后回填、索引同步、同结论去重） |
+| **合计** | **219** | 无 `describe`、无 `skip`、无 `only` |
 
 跑法：**逐文件跑**（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json:40` 的 `scripts.test` 是 `node --test test/`，在本机沙箱下不可用。
 
@@ -1104,3 +1105,80 @@ problems: ["idle_1h: 38 rows should carry the trigger_note marker, found 0"]
 | H5 可重复执行 | `isMigrated()` 加两项列检查 | 「idempotent」实测 |
 | H6 顺序 | C 组先行（已合并），本步只补列 | — |
 | H7 备份与回滚 | `backupPath()` + 事务 + 中断实测 | XIV.3 / XIV.4 |
+
+
+---
+
+## XV. episode 结论汇总（H1b）
+
+### XV.1 问题：H1 只做了一半，而且是时序导致的
+
+H4 落地时 episodes.conclusion 有写入路径，上线后实测全是 NULL。查下来不是「忘了填」，而是两条路径各有原因，其中一条是真正的时序 bug：
+
+| 路径 | 现象 | 原因 |
+|---|---|---|
+| context_pressure / max_tokens 结段 | 正常 | finalize() 先把 memory 写进库，closeEpisode() 再读 unlinkedMemories()，结论已在 |
+| saveExplicit() 且回合已结束 | 正常 | 同样读已落盘的行 |
+| saveExplicit() 但回合进行中 | NULL，且永远补不上 | 见下 |
+
+时序 bug 的完整链条（这是线上最常见的情形——模型在 turn/end 之前就调用 memory_save）：
+
+```
+turn 进行中
+  └─ memory_save → saveExplicit()
+       rows = unlinkedMemories()  →  []        本回合 memory 还没落盘（J2 时就确认过）
+       createEpisode({ rows: [] })             episode 以 conclusion = NULL 出生
+            └─ queueEpisode(state, episode.id) 记下「回合结束后要回挂」
+turn/end
+  └─ finalize() → persistMemory()
+       linkEpisode(episodeId, [memory.id])     成员现在挂上去了
+       ↑ 但没有任何代码重算 episode.conclusion
+```
+
+结果：episode 一辈子保持 NULL，而它的成员明明有结论。
+
+### XV.2 修法
+
+两处改动：
+
+1. 汇总规则（conclude.js 的 mergeConclusions()）：成员的结论**去空 → 去重 → 按 ts_start 顺序用 `；` 连接 → 超 200 字按 H3 截断**。
+2. 回挂时刷新（capture.js 的 refreshEpisodeConclusion()）：在 persistMemory() 里 linkEpisode() 的**同一闭包内**调用，重算并写回，**同时 search.add('episode', row) 更新内存索引**——否则库里对了、检索用的还是旧嵌入。
+
+关键取舍：
+
+- 刷新放在 linkEpisode 之后、writer.write 的回调里，与挂载同命运：挂上了才算数；
+- 整个刷新包在 try/catch 里，失败只记 EPISODE_CONCLUSION_REFRESH_FAILED（warn）——**刚成功的 memory 写入不能因为汇总失败而回滚**；
+- setEpisodeConclusion() / episodeMemories() 加在 Store 上，与既有 refreshMemoryCount() 同一风格。
+
+### XV.3 为什么不回退到 action
+
+成员都没结论时留 NULL，不回退到 action 或 title：
+
+- action 是「这一段讲了什么」的人话描述（可能是「你好；结果：成功」这类），长度与形态都跟结论不同；
+- conclusion 被 textOf() 拼进索引（H2）。把 action 塞进去等于**让同一段人话在 action 与 conclusion 里各索引一次**——正是 XIV.1 花力气避免的重复，重复率会被打回 30% 级别；
+- 检索侧无法区分「这是真结论」还是「这是我们凑的」，会让按 conclusion 做后续筛选（比如按提交号统计）失效。
+
+所以 mergeConclusions() 在没有可用成员结论时**明确返回 null**，测试里有一条专门断言 episode.conclusion === null，并同时断言它 !== ''、!== action。
+
+### XV.4 实测（tmp\h1b-verify\ 独立目录，同进程）
+
+| 场景 | 结果 |
+|---|---|
+| 两个提交回合后显式保存 | 提交 aaa1111（master）：feat: 第一件；提交 bbb2222（master）：fix: 第二件，与成员结论逐条对得上 |
+| 中途保存 | 保存时 null → turn/end 后 提交 ccc3333（master）：feat: 中途，filledIn=true |
+| 中途保存后的索引 | search.episodes.get(id).conclusion 同样有值（索引已同步） |
+| 成员全无结论 | conclusion === null、!== ''、!== action；action 仍有值（纯聊天） |
+| 超长 | 199 个码点（含末尾 …），withinCap=true |
+| 汇总 | 4 个 episode：3 个有结论、1 个 NULL、**0 个空串**、**0 个等于 action** |
+
+### XV.5 H1b 需求对照
+
+| 要求 | 落点 | 验证 |
+|---|---|---|
+| 取成员 memory 的 conclusion | mergeConclusions(rows) | 「joined in the order given」 |
+| 过滤 NULL 与空串 | mergeConclusions() 的 if (!text) continue | 「NULL and empty conclusions are skipped」 |
+| 去重 | seen Set | 「the same conclusion appears once」 |
+| 按 ts_start 顺序 | episodeMemories() 的 ORDER BY m.ts_start ASC；unlinkedMemories() 本就是该顺序 | 「earlier member comes first」 |
+| 超 H3 上限截断 | CONCLUSION_MAX_CHARS + code-point 切割 | 「cut to 200 characters with an ellipsis」 |
+| 成员都没结论留 NULL | return null | 「keeps NULL, never its action」 |
+| 不回填存量 | 无迁移脚本、无 UPDATE 全表 | 代码里没有任何回填路径 |

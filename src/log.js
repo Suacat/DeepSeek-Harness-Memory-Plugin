@@ -89,6 +89,13 @@ export const ERROR_CODES = {
     impact: '本次保存没有落库，调用方会收到 NO_CONTEXT；不会产生空壳 episode',
     action: '正常现象（会话里还没有已落盘回合）；若频繁出现，确认本回合确实已结束并落过 memory',
   },
+  EPISODE_CONCLUSION_REFRESH_FAILED: {
+    event: 'episode_conclusion_refresh',
+    level: 'warn',
+    message: '汇总 episode 结论失败',
+    impact: '该 episode 的 conclusion 保持原值（可能是 NULL）；成员 memory 已正常写入，检索不受影响',
+    action: '偶发可忽略，下次成员变更会重试；持续出现请查 episodes 表是否可写',
+  },
   SUBAGENT_RESTRICT_SKIPPED: {
     event: 'subagent_restrict',
     level: 'warn',

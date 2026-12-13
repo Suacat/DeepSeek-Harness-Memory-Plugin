@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 208 条**（2026-12-13 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **17 文件 219 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -229,7 +229,7 @@
   icon.svg              图标
   scripts/migrate-v2.mjs  一次性迁移脚本（v1 → v2，人工确认后执行）
   src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
-  test/*.test.mjs       16 个测试文件、208 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       17 个测试文件、219 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -397,7 +397,7 @@ cd projects\dsh-memory
 
 9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 208）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 16 / summarize 11 / tools 6 / vector 6 / db-schema 11 / log 16 / empty-episode 10 / filter 16 / conclude 25 / block 17 / note-tool 23。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（合计 219）：capture 15 / db 10 / evict 15 / modules 5 / rank 6 / search 16 / summarize 11 / tools 6 / vector 6 / db-schema 11 / log 16 / empty-episode 10 / filter 16 / conclude 25 / block 17 / note-tool 23 / episode-conclusion 11。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -645,3 +645,20 @@ H4 之前写入的行（以及更早版本拼出来的 summary）summary 可能�
 ### 12.4 迁移
 
 `conclusion` 列由 `scripts/migrate-v2.mjs` 一次性加到老库上（见 §4.3）。**脚本已就绪但尚未执行**，运行库目前仍是 v1 结构。
+
+### 12.5 episode 的结论从哪来（H1b）
+
+**memory 的结论来自它自己那一回合**（提交号 / 路径 / 失败原因 / 助手收尾话）。
+
+**episode 的结论来自它的成员 memory**：把成员的非空结论去重后、按时间顺序用 `；` 连起来，超过 200 字按 H3 截断。
+
+| 情况 | `episodes.conclusion` |
+|---|---|
+| 成员里有结论 | 汇总值，例如 `提交 aaa1111：feat: 一；提交 bbb2222：fix: 二` |
+| 成员都没结论（纯聊天回合） | **`NULL`** |
+
+**成员都没结论时留 `NULL`，不回退到 `action`。** `action` 是「这一段讲了什么」的人话描述，长度和形态都跟结论不同；塞进 `conclusion` 会让检索把两种性质不同的文本混在一起算分。
+
+> **中途保存也正确。** 模型常在回合结束前就 `memory_save`，那一刻成员还都没落盘，episode 以 `NULL` 出生。等 `turn/end` 把 memory 写进去并回挂到该 episode 时，结论会被**重新汇总并刷新**——包括内存索引里的那份。所以不必担心「先保存的 episode 永远没有结论」。
+
+**已有 episode 不回填**：H1b 之前建的 episode 保持 `NULL`，不写迁移脚本。
