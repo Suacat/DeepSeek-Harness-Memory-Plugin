@@ -77,6 +77,16 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
         type: 'string',
         description: 'Result detail: failure reason, leftover work, or the next step.',
       },
+      conclusion: {
+        type: 'string',
+        description:
+          'What this task produced, in one line, at most 200 characters. ' +
+          'Good: "提交 37b167a：删掉五级抽取，改由 memory_save 传 conclusion". ' +
+          'Also fine: "改 projects/dsh-memory/src/tools.js 加 conclusion 参数" ' +
+          'or "运行 npm test 失败：3 个用例断言不符". ' +
+          'Write the outcome, not the process — the process is already in `steps`. ' +
+          'Omit when the task produced nothing worth recalling.',
+      },
       tags: {
         type: 'array',
         items: { type: 'string' },
@@ -130,6 +140,8 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
         outcomeNote: note,
         tags,
         summary,
+        // N2: omitted or empty means NULL — `trim()` also rejects whitespace.
+        conclusion: args.conclusion?.trim() || null,
       })
       // J2: nothing to attribute → structured failure, not a throw (K1 result
       // convention). A real write error is logged as EPISODE_WRITE_FAILED and
