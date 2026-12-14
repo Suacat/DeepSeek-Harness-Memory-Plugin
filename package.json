@@ -15,7 +15,6 @@
     "index.js",
     "client.js",
     "src/*.js",
-    "scripts/*.mjs",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg"
