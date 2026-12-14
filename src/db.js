@@ -9,15 +9,17 @@ export const HITS_MAX = 2147483647
 /**
  * Schema version this build writes.
  *
- * `2` dropped the `idle_1h` / `session_end` trigger values (C1/C2) and added
+ * `2` dropped the `idle_1h` / `session_end` trigger values and added
  * `conclusion` to both tables. `3` removes `memories.conclusion`: a memory is a
- * product of the turn and never carries a conclusion of its own (N7), so the
- * only conclusion left is the one the model writes onto an episode (N5).
+ * product of the turn and never carries a conclusion of its own, so the only
+ * conclusion left is the one the model writes onto an episode. `4` renames
+ * `memories.summary` to `memories.user_text`, which stores the complete user
+ * wording instead of a process description.
  *
- * An older database is upgraded by `scripts/migrate-v2.mjs` / `migrate-v3.mjs`,
- * never silently here — see the constructor's version guard.
+ * An older database is upgraded by `scripts/migrate-v2.mjs` / `migrate-v3.mjs`
+ * / `migrate-v4.mjs`, never silently here — see the constructor's guard.
  */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS episodes (
@@ -58,7 +60,7 @@ CREATE TABLE IF NOT EXISTS memories (
   ts_start      INTEGER NOT NULL,
   ts_end        INTEGER NOT NULL,
   title         TEXT NOT NULL,
-  summary       TEXT NOT NULL,
+  user_text     TEXT NOT NULL,
   flow          TEXT,
   outcome       TEXT NOT NULL CHECK (outcome IN ('success','failure','partial')),
   outcome_note  TEXT,
@@ -96,7 +98,7 @@ const EPISODE_COLUMNS = [
 ]
 const MEMORY_COLUMNS = [
   'id', 'session_id', 'turn', 'project', 'cwd', 'ts_start', 'ts_end', 'title',
-  'summary', 'flow', 'outcome', 'outcome_note', 'tags', 'content',
+  'user_text', 'flow', 'outcome', 'outcome_note', 'tags', 'content',
   'content_state', 'bytes', 'content_bytes', 'vec', 'vec_scale',
 ]
 
@@ -141,8 +143,10 @@ function rowToMemory(row) {
     tsStart: row.ts_start,
     tsEnd: row.ts_end,
     title: row.title,
-    summary: row.summary,
-    action: row.summary,
+    // Memory rows carry no `action`: `Search.textOf()` indexes episodes through
+    // `action` and memories through their `user_text`, so the key must not be
+    // present here or the two kinds of row would be confused.
+    userText: row.user_text,
     flow: row.flow ? JSON.parse(row.flow) : [],
     outcome: row.outcome,
     outcomeNote: row.outcome_note,
@@ -194,7 +198,8 @@ export class Store {
       throw new Error(
         `dsh-memory: this database is schema v${version}, but this build needs v${SCHEMA_VERSION}. ` +
           `Run \`node scripts/migrate-v${SCHEMA_VERSION}.mjs --db <path>\` first ` +
-          `(it makes a backup; use --dry-run to preview). The file was not modified.`,
+          `(v1/v2 need migrate-v2 then migrate-v3 first; run without --apply for a dry run). ` +
+          `The file was not modified.`,
       )
     }
     if (version > SCHEMA_VERSION) {
@@ -280,7 +285,7 @@ export class Store {
   insertMemory(memory) {
     const values = [
       memory.id, memory.sessionId, memory.turn ?? null, memory.project ?? null,
-      memory.cwd ?? null, memory.tsStart, memory.tsEnd, memory.title, memory.summary,
+      memory.cwd ?? null, memory.tsStart, memory.tsEnd, memory.title, memory.userText,
       JSON.stringify(memory.flow ?? []), memory.outcome, memory.outcomeNote ?? null,
       JSON.stringify(memory.tags ?? []), memory.content ?? null,
       memory.contentState ?? 'full',
@@ -394,7 +399,7 @@ export class Store {
   indexMemories() {
     return this.db
       .prepare(
-        `SELECT id, session_id, turn, project, cwd, ts_start, ts_end, title, summary,
+        `SELECT id, session_id, turn, project, cwd, ts_start, ts_end, title, user_text,
                 flow, outcome, outcome_note, tags, hits, last_hit_at, bytes,
                 content_state, vec, vec_scale
            FROM memories ORDER BY ts_end DESC`,
@@ -461,7 +466,7 @@ export class Store {
     return memoryIds
   }
 
-  /** Drop the transcript but keep the summary row. Returns bytes freed. */
+  /** Drop the transcript but keep the memory row (title + user text). Returns bytes freed. */
   trimMemory(id, now = Date.now()) {
     const row = this.db
       .prepare("SELECT content_bytes FROM memories WHERE id = ? AND content_state = 'full'")

@@ -3,7 +3,7 @@
 import { basename } from 'node:path'
 import { classifyTurn } from './filter.js'
 import { newEpisodeId, newMemoryId } from './ids.js'
-import { capText, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
+import { capText, extractUserText, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
 
 const MAX_BUFFER_EVENTS = 4000
 
@@ -218,20 +218,21 @@ export class Capture {
     }
 
     const summary = summarizeTurn(events)
+    const userText = extractUserText(events)
     const raw = renderTranscript(events)
     const extra = state.pendingDetail.length > 0 ? `## 补充说明（memory_save）\n${state.pendingDetail.join('\n\n')}` : ''
     const capped = capText(extra ? `${raw}\n\n${extra}` : raw, this.config.detailMaxChars)
     const contentBytes = Buffer.byteLength(capped.text ?? '', 'utf8')
     const text = this.search.textOf({
       title: summary.title,
-      summary: summary.summary,
+      user_text: userText,
       flow: summary.flow,
       tags: summary.tags,
       project: state.project,
     })
     const { vec, vecScale } = this.search.encodeFor('memory', text)
     const bytes =
-      Buffer.byteLength(summary.summary, 'utf8') +
+      Buffer.byteLength(userText, 'utf8') +
       Buffer.byteLength(summary.title, 'utf8') +
       this.config.embedDims +
       256
@@ -245,7 +246,7 @@ export class Capture {
       tsStart: events[0]?.time ?? endedAt,
       tsEnd: endedAt,
       title: capped.truncated ? `${summary.title}（已截断）` : summary.title,
-      summary: summary.summary,
+      userText,
       flow: summary.flow,
       outcome: summary.outcome,
       outcomeNote: summary.outcomeNote,

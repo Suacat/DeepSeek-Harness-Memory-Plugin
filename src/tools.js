@@ -309,8 +309,8 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
 
       const { episodes, memories } = search.recall({ query: args.query, limit, project, since, until })
       const cards = [
-        ...episodes.map((hit) => cardOf('episode', hit.row)),
-        ...memories.map((hit) => cardOf('memory', hit.row)),
+        ...episodes.map((hit) => cardOf('episode', hit.row, config.userTextMaxChars)),
+        ...memories.map((hit) => cardOf('memory', hit.row, config.userTextMaxChars)),
       ]
       const budget = withinBudget(cards, config.recallTokenBudget, (card) =>
         `${card.title}${card.action}${(card.flow ?? []).join('')}`,
@@ -361,12 +361,12 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
           }
           for (const memoryId of store.episodeMemoryIds(id)) {
             const memory = store.getMemory(memoryId)
-            if (memory) items.push(detailOf(memory, maxChars))
+            if (memory) items.push(detailOf(memory, maxChars, config.userTextMaxChars))
           }
         } else {
           const memory = store.getMemory(id)
           if (!memory) missing.push(id)
-          else items.push(detailOf(memory, maxChars))
+          else items.push(detailOf(memory, maxChars, config.userTextMaxChars))
         }
       }
 
@@ -419,7 +419,25 @@ export function registerTools({ ctx, store, search, writer, capture, config, log
   }))
 }
 
-function cardOf(source, row) {
+/**
+ * The user text as the model sees it: cut at `userTextMaxChars` with no marker.
+ *
+ * Truncation here is presentation only — the stored row keeps the full text, so
+ * `memory_open` still returns everything up to its own cap. A value that fits
+ * comes back byte-for-byte unchanged (no ellipsis, no notice).
+ *
+ * @param {string|null|undefined} text - stored user text.
+ * @param {number} maxChars - cap in characters; `<= 0` disables it.
+ * @returns {string} the text, possibly cut.
+ */
+export function capUserText(text, maxChars) {
+  const value = typeof text === 'string' ? text : ''
+  const max = Number(maxChars)
+  if (!Number.isFinite(max) || max <= 0 || value.length <= max) return value
+  return value.slice(0, max)
+}
+
+function cardOf(source, row, userTextMaxChars) {
   const card = {
     id: row.id,
     source,
@@ -431,11 +449,14 @@ function cardOf(source, row) {
     project: row.project ?? null,
     hits: row.hits ?? 0,
   }
-  if (source === 'memory') card.memoryIds = [row.id]
+  if (source === 'memory') {
+    card.memoryIds = [row.id]
+    card.user_text = capUserText(row.userText, userTextMaxChars)
+  }
   return card
 }
 
-function detailOf(memory, maxChars) {
+function detailOf(memory, maxChars, userTextMaxChars) {
   const body = memory.content ?? ''
   const truncated = body.length > maxChars
   return {
@@ -443,7 +464,7 @@ function detailOf(memory, maxChars) {
     kind: 'memory',
     title: memory.title,
     time: memory.tsEnd,
-    summary: memory.summary,
+    user_text: capUserText(memory.userText, userTextMaxChars),
     body: truncated ? `${body.slice(0, maxChars)}\n…（截断，共 ${body.length} 字符）` : body,
     truncated,
     detailState: memory.contentState,

@@ -1,6 +1,6 @@
 # dsh-memory
 
-> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **16 文件 211 条**（2026-12-14 逐文件实测全绿）。**代码全部就绪**：五个工具可用（`memory_save` / `memory_recall` / `memory_open` / `memory_stats` / `memory_note`）；episode 唯一来源是 `memory_save`，没有自动触发器；库结构 `user_version = 3`，`Store` 会拒绝老库；结构化文件日志 + 错误码 + 按天轮转；六类机器注入的回合整回合不入库；子代理看不到 `memory_save`、只能读记忆区；记忆区由 `tool:memory-block` 段每步注入。**运行版与运行库尚待同步/迁移**，见下方「还差什么」。
+> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **17 文件 229 条**（2026-12-14 逐文件实测全绿）。**代码全部就绪**：五个工具可用（`memory_save` / `memory_recall` / `memory_open` / `memory_stats` / `memory_note`）；episode 唯一来源是 `memory_save`，没有自动触发器；库结构 `user_version = 4`，`Store` 会拒绝老库；结构化文件日志 + 错误码 + 按天轮转；六类机器注入的回合整回合不入库；子代理看不到 `memory_save`、只能读记忆区；记忆区由 `tool:memory-block` 段每步注入。**运行版与运行库尚待同步/迁移**，见下方「还差什么」。
 > 一句话：本地记忆库插件。把每段对话落成 memory，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰；另有一块人可手改的记忆区 `memory.md`。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的那个。
 
@@ -26,19 +26,19 @@ cd projects\dsh-memory
 & $node test\rank.test.mjs                                    # 单文件；16 个文件逐个跑
 ```
 
-> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），211 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
+> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），229 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
 
 ## 现在到哪一步
 
 - 插件已装进 `desktop` profile，五个工具可用，配置页已验证。
-- 源码真实使用 `defineTool` 与 `Config`；16 个测试文件 211 条（block 17 / capture 23 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 11 / tools 12 / vector 6，2026-12-14 逐文件实测）。
+- 源码真实使用 `defineTool` 与 `Config`；17 个测试文件 229 条（block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6，2026-12-14 逐文件实测）。
 - **采集**：三条结段入口（`turn/end` 主路径，`turn/start` 缓冲非空与会话销毁两条保底），一次写整段缓冲；`memory_save` 是 episode 的唯一来源，没有任何自动触发器。没有可归属内容时返回 `NO_CONTEXT` 并记 `EPISODE_EMPTY`，不建空壳 episode。
 - **采集过滤**：六类机器注入（子代理通知 / 时间采样 / checkpoint / plan 切换 / goal_round / 定时提醒）整回合不入库，实测命中 167/167、误伤 0/602；开关 `filterSystemInjection` 默认开，配置页可关。
 - **子代理**：`memory_save` 被 `agent.ctx.tools.restrict` 藏掉、工具内再早退一层；`memory_note` 保持可见但 `write` / `append` 被 `guard` 与工具内判定两层拒掉，报 `READ_ONLY_SESSION`。
 - **结论**：只由模型在 `memory_save` 时通过 `conclusion` 参数直传，存 `episodes.conclusion`，不传就是 `NULL`；程序零抽取、零汇总，`memories` 没有结论列。`summary` 是纯过程描述（用户原话 + 流程 + 结果），用户原话重新进检索。
 - **记忆区**：文件在 `<dataDir>/memory.md`（可用 `memoryBlockPath` 改），注入由 `src/tools.js` 的 `registerBlockSection()` 注册独立的系统提示段 `tool:memory-block`；该段 `text` 是回调，每次组装都现读文件并 `clampBlock`，外部编辑器改完下一步就生效、没有缓存。这条由 `test/note-tool.test.mjs` 用真 `SystemPrompt.assemble()` 守着。
 - **日志**：结构化文件日志 `log/events-YYYY-MM-DD.jsonl`、错误码表、按天轮转 + 14 天保留，`memory_stats` 的 `recentErrors` / `errorCounts` 可直接排查。
-- **库结构与迁移**：schema `user_version = 3`，`scripts/migrate-v2.mjs`（v1 → v2）与 `scripts/migrate-v3.mjs`（v2 → v3）都已写好并在副本上验过 dry-run / 正式迁移 / 幂等；`Store` 构造函数会拒绝老库而不是把版本号静默改写。
+- **库结构与迁移**：schema `user_version = 4`，`scripts/migrate-v2.mjs`（v1 → v2）、`scripts/migrate-v3.mjs`（v2 → v3）与 `scripts/migrate-v4.mjs`（v3 → v4，`summary` 改名 `user_text`）都已写好并在副本上验过 dry-run / 正式迁移 / 幂等 / 中断回滚；`Store` 构造函数会拒绝老库而不是把版本号静默改写。
 - 当前状态以 [WORKSPACE.md](../../WORKSPACE.md) 的项目索引为准。
 
 ## 还差什么
@@ -54,8 +54,8 @@ cd projects\dsh-memory
 9. **日志拿不到「按请求串链路」**：没有 `requestId`，只能按 `session_id` 后 6 位短标签串会话。验证：同一请求的多条记录能按 `session_id` + `ts` 排成一串，但区分不了同一会话里并发交错的两条请求。
 10. **日志降级通道没在真实 Host 上验过**：`createLogger` 的 `fallback` 注入有单测，但把 `<dataDir>/log` 写坏后 `ctx.logger` 那一路的限频降级没实测。验证：把 `log` 目录设成只读，触发一次日志写入，看宿主控制台出现降级消息且记忆写入不受影响。
 11. **加载顺序没在真实 Host 上验过**：单元测试用的是装配出来的 Context，`inject = ['tools', 'systemPrompt']` 之外的加载顺序只按官方文档写。验证：冷启动 Host，`list_plugins` 里该条目无 failed、`ready` 横幅出现。
-12. **运行库的迁移状态只能实测**：`user_version` 是多少、迁移过没有，取决于这份运行库自己；动手前先跑 `PRAGMA user_version` 与 `PRAGMA table_info(memories)`，别按文档假定。验证：实测 `user_version = 3` 且 `memories` 无 `conclusion` 列。
-13. **真库迁移要先停插件、先 dry-run**：两个脚本都支持 `--dry-run` 与备份，但都不该在 Host 运行中对着真库跑。验证：迁移输出 `post-check.ok`，`episode_memory` 行数前后一致。
+12. **运行库待迁移到 v4**：代码已经是 `user_version = 4` 的形状，但运行库迁移到几版只能实测（动手前先跑 `PRAGMA user_version` 与 `PRAGMA table_info(memories)`）。真库停在旧版时插件会拒绝打开并提示跑脚本，这是设计如此、不是坏库。验证：实测 `user_version = 4` 且 `memories` 有 `user_text` 列、无 `summary` 列。
+13. **真库迁移要先停插件、先 dry-run**：三个脚本都支持 `--dry-run` 与备份（`migrate-v4` 默认就是 dry-run，写库要 `--apply`），但都不该在 Host 运行中对着真库跑。验证：迁移输出 `post-check.ok`，`episode_memory` 行数前后一致。
 
 ## 日志
 
@@ -76,7 +76,7 @@ cd projects\dsh-memory
 & $node test\modules.test.mjs
 ```
 
-> 16 个测试文件逐个跑，退出码都应为 0，合计 211 条（`capture.test.mjs` 的 stderr 里出现 `disk full` 是故意模拟）。**别用 `node --test`**（沙箱下 EPERM）。
+> 17 个测试文件逐个跑，退出码都应为 0，合计 229 条（`capture.test.mjs` 的 stderr 里出现 `disk full` 是故意模拟）。**别用 `node --test`**（沙箱下 EPERM）。
 
 清单：
 
@@ -120,10 +120,11 @@ cd projects\dsh-memory
 │                       capture.js：事件缓冲、结段、episode；ids.js：id 生成；
 │                       block.js：记忆区读写（码点计数、原子写、截断）；note-tool.js：memory_note；
 │                       prompt.js：系统提示词文本；tools.js：五个工具注册与三段系统提示）
-├── test\               16 个测试文件，211 条用例（逐文件跑）
+├── test\               17 个测试文件，229 条用例（逐文件跑）
 ├── scripts\
 │   ├── migrate-v2.mjs  迁移脚本（v1 → v2，改 trigger CHECK + 加 episodes.conclusion，支持 --dry-run）
-│   └── migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列 + 清空 episodes.conclusion）
+│   ├── migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列 + 清空 episodes.conclusion）
+│   └── migrate-v4.mjs  迁移脚本（v3 → v4，summary 改名 user_text，默认 dry-run、--apply 才写）
 ├── package.json        3 条 peerDependencies + 20 个测试用 devDependencies
 ├── cordis.patch.yml    插件注入声明（只有 insert 一行）
 ├── locale\             en.json、zh.json

@@ -225,7 +225,7 @@ test('a member whose transcript was recycled still produces an episode', async (
     w.capture.dispose(s) // flush the half-finished turn into one memory
 
     const memory = w.store.allMemories()[0]
-    w.store.trimMemory(memory.id) // content gone, summary stays
+    w.store.trimMemory(memory.id) // content gone, user text stays
     assert.equal(w.store.getMemory(memory.id).contentState, 'trimmed')
     assert.equal(w.store.getMemory(memory.id).content, null)
 

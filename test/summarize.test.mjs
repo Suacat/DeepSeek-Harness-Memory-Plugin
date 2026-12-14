@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { capText, mergeEpisode, renderTranscript, summarizeTurn } from '../src/summarize.js'
+import { capText, extractUserText, mergeEpisode, renderTranscript, summarizeTurn } from '../src/summarize.js'
 
 const T0 = 1761690123456
 
@@ -39,20 +39,31 @@ function turnEvents({ user = '修复 pwsh 沙箱写不了的报错', command = '
   ]
 }
 
-test('summary is a process description that starts with the user text', () => {
+test('summarizeTurn produces the per-turn fields and no user-text field', () => {
   const summary = summarizeTurn(turnEvents())
   assert.equal(summary.title, '修复 pwsh 沙箱写不了的报错')
   assert.ok(summary.flow[0].startsWith('运行 Get-ChildItem'))
   assert.equal(summary.outcome, 'partial', 'a completed turn whose tool failed is partial, not success')
   assert.ok(summary.outcomeNote.includes('工具失败'))
-  // N4: the summary describes the process only. The conclusion is the model's
-  // own text on the episode, so neither the old cue nor an extracted line may
-  // appear here.
-  assert.ok(summary.summary.startsWith('修复 pwsh 沙箱写不了的报错'), `got: ${summary.summary}`)
-  assert.ok(summary.summary.includes('流程：'))
-  assert.equal(summary.summary.includes('结论：'), false, 'no extracted conclusion in the summary')
-  assert.equal(summary.summary.includes('本回合：'), false, 'the temporary H4 cue is gone too')
-  assert.equal('conclusion' in summary, false, 'summarizeTurn no longer returns a conclusion')
+  // The user's words live in `memories.user_text` (extractUserText); the turn
+  // record must not carry a process-description field of its own any more.
+  assert.equal('summary' in summary, false, 'summarizeTurn no longer returns a summary')
+  assert.equal('conclusion' in summary, false, 'summarizeTurn never returns a conclusion')
+  assert.ok(summary.action.startsWith('修复 pwsh 沙箱写不了的报错'), `got: ${summary.action}`)
+})
+
+test('extractUserText returns the complete user text, unclipped', () => {
+  const long = '长'.repeat(800)
+  const text = extractUserText(turnEvents({ user: long }))
+  assert.equal(text.length, 800, 'the full wording is kept')
+  assert.equal(text, long, 'byte for byte, no ellipsis appended')
+  assert.equal(text.includes('…'), false)
+})
+
+test('extractUserText returns an empty string when the turn has no user message', () => {
+  const events = turnEvents()
+  events.splice(1, 1)
+  assert.equal(extractUserText(events), '')
 })
 
 test('failed turn maps turn/end error into a note', () => {
@@ -109,11 +120,13 @@ test('B1: the title stays the first line of the user text, 40 chars', () => {
   assert.equal(summarizeTurn(turnEvents({ user: long })).title.length, 40)
 })
 
-test('a turn that commits does not have the hash mined into its summary', () => {
-  // N3: the extractor is gone, so a commit hash reaches a memory row only if the
-  // model wrote it into `conclusion` for the episode. The summary stays process.
-  const summary = summarizeTurn(withResult('0\n[master abc1234] feat: 新增过滤器\n 2 files changed'))
-  assert.equal(summary.summary.includes('abc1234'), false, 'no hash is extracted into the summary')
+test('a turn that commits does not have the hash mined into any field', () => {
+  // The extractor is gone, so a commit hash reaches a memory row only if the
+  // model wrote it into `conclusion` for the episode.
+  const events = withResult('0\n[master abc1234] feat: 新增过滤器\n 2 files changed')
+  const summary = summarizeTurn(events)
+  assert.equal('summary' in summary, false)
+  assert.equal(extractUserText(events).includes('abc1234'), false, 'no hash is mined into the user text')
   assert.equal('conclusion' in summary, false)
 })
 
@@ -126,16 +139,15 @@ test('a failed command still records the failure through the outcome', () => {
   assert.equal('conclusion' in summary, false)
 })
 
-test('B5: the summary never exceeds the existing 300-char budget', () => {
+test('the action line stays within its own 200-char budget', () => {
   const noisy = Array.from({ length: 40 }, (_, i) => `step-${i}-${'x'.repeat(20)}`).join(' → ')
   const summary = summarizeTurn(withResult(noisy))
-  assert.ok(summary.summary.length <= 300, `got ${summary.summary.length}`)
+  assert.ok(summary.action.length <= 200, `got ${summary.action.length}`)
 })
 
-test('a turn with no tools produces the user-text summary', () => {
+test('a turn with no tools still yields the user text verbatim', () => {
   const events = turnEvents()
   events.splice(2, 2) // drop the tool call and its result
-  const summary = summarizeTurn(events)
-  assert.equal('conclusion' in summary, false)
-  assert.equal(summary.summary, '修复 pwsh 沙箱写不了的报错；结果：成功', 'exactly the user text plus the outcome')
+  assert.equal(extractUserText(events), '修复 pwsh 沙箱写不了的报错')
+  assert.equal(summarizeTurn(events).outcome, 'success')
 })

@@ -88,12 +88,15 @@ export class Search {
   /**
    * Text that gets indexed for one row.
    *
-   * `conclusion` exists only on episodes (schema v3 removed it from `memories`),
-   * so `row.conclusion ?? ''` yields `''` for a memory row and the following
-   * `.filter(Boolean)` drops it. No per-table branch is needed.
+   * The `user_text` input is what a memory row contributes (its complete user
+   * wording — the thing a person actually searches with). `conclusion` exists
+   * only on episodes (schema v3 removed it from `memories`), so
+   * `row.conclusion ?? ''` yields `''` for a memory row and the following
+   * `.filter(Boolean)` drops it. Episodes keep their `action` line and fall
+   * back to `summary`, the name `mergeEpisode()` gives its derived text.
    */
-  textOf(row) {
-    const action = row.action ?? row.summary
+  textOf(row, user_text) {
+    const action = row.action ?? row.summary ?? user_text
     return [
       row.title,
       action,
@@ -122,7 +125,9 @@ export class Search {
       ? { ...row, content: undefined, contentBytes: undefined, hits: row.hits ?? 0 }
       : { ...row, hits: row.hits ?? 0 }
     map.set(stored.id, stored)
-    index.add(stored.id, this.textOf(stored))
+    // Memory rows index their `user_text`, which travels as the second argument;
+    // episodes index their own `action` line and need nothing extra.
+    index.add(stored.id, kind === 'memory' ? this.textOf(stored, stored.userText) : this.textOf(stored))
   }
 
   remove(kind, id) {

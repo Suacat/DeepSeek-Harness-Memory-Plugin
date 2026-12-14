@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是**设计源**：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 代码现状（数据模型、DDL、采集、检索、淘汰、系统提示与记忆区、日志、迁移与版本守卫、测试基线、已知限制）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 211 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **17 文件 229 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -131,6 +131,7 @@
 | `items[].source` | `episode` / `memory` |
 | `items[].time` | 结束时间（epoch ms） |
 | `items[].title` / `action` / `flow[]` / `outcome` | 摘要四要素 |
+| `items[].user_text` | 该回合的完整用户原话，按 `userTextMaxChars` 截断（超限直接砍、不加标记）；**只有 `source=memory` 的卡片带这个字段** |
 | `items[].project` | 项目名，全局记忆为 `null` |
 | `items[].hits` | 该条在索引载入时（激活后新写入的行则为写入时）的累计召回/打开次数；之后的自增只落库、不回写卡片。**只计返回给模型的那些**：被 token 预算截断掉的不加 |
 | `items[].memoryIds` | 仅 `source=memory` 时出现 |
@@ -166,7 +167,7 @@
 |---|---|
 | `items[].id` | memory id |
 | `items[].kind` | 恒为 `memory` |
-| `items[].title` / `time` / `summary` | 摘要信息 |
+| `items[].title` / `time` / `user_text` | 标题、结束时间、用户原话（按 `userTextMaxChars` 截断） |
 | `items[].body` | 带时间戳的原文。段落标签有五种：`用户` / `助手` / `工具 <name>` / `结果` / `结果（失败）`，形如 `## 2026-11-04 15:58:13 用户`（`src/summarize.js:109-136`） |
 | `items[].truncated` | 是否被 `maxChars` 截断（截断后末尾追加「…（截断，共 N 字符）」） |
 | `items[].detailState` | `full` / `trimmed`（原文已被空间策略回收）/ `never` |
@@ -226,7 +227,8 @@
   icon.svg              图标
   scripts/migrate-v2.mjs  迁移脚本（v1 → v2，改 trigger CHECK + 加 episodes.conclusion，人工确认后执行）
   scripts/migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列）
-  test/*.test.mjs       16 个测试文件、211 条用例（只用于本地测试，Host 不加载）
+  scripts/migrate-v4.mjs  迁移脚本（v3 → v4，memories.summary 改名 user_text，默认 dry-run，--apply 才写）
+  test/*.test.mjs       17 个测试文件、229 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -272,18 +274,19 @@
 
 #### 数据库结构版本与迁移
 
-`src/db.js` 的 `SCHEMA_VERSION` 当前为 **3**：
+`src/db.js` 的 `SCHEMA_VERSION` 当前为 **4**：
 
 | 版本 | 变化 |
 |---|---|
 | v2 | `episodes.trigger` 的 CHECK 收窄为三值（`explicit_save` / `context_pressure` / `max_tokens`）；`episodes` 加 `conclusion TEXT` |
 | v3 | **`memories.conclusion` 删除**；`episodes.conclusion` 保留（值由模型经 `memory_save` 写入） |
+| v4 | **`memories.summary` 改名为 `user_text`**，改存完整用户原话；存量行只保留 `；流程：` 之前的原话，统计后缀去掉 |
 
-空库从零建出来就是 v3 结构。
+空库从零建出来就是 v4 结构。
 
-### 迁移顺序：先 v2 再 v3
+### 迁移顺序：v2 → v3 → v4
 
-**v1 库不能跳过 v2 直接跑 v3**——trigger 的 CHECK 收窄是 v2 的职责，v3 不管它。
+**v1 库不能跳过 v2 直接跑 v3**——trigger 的 CHECK 收窄是 v2 的职责，v3 不管它；v4 同理，只认 v3 库。
 
 ```powershell
 # 每个脚本都先 dry-run，再对副本真跑，最后才动真库
@@ -291,9 +294,12 @@
 & $node scripts\migrate-v2.mjs --db <库>
 & $node scripts\migrate-v3.mjs --db <库> --dry-run
 & $node scripts\migrate-v3.mjs --db <库>
+# v4 默认就是 dry-run，确认后再加 --apply
+& $node scripts\migrate-v4.mjs --db <库>
+& $node scripts\migrate-v4.mjs --db <库> --apply
 ```
 
-两个脚本都支持 `--dry-run`（只报告不写）与 `--no-backup`（跳过备份，不建议），都会先在 `<dir>\backup\` 留一份备份，都带事务与前后校验、都可重复执行（已迁移则跳过）。
+四个脚本都支持 `--dry-run` 与 `--no-backup`（跳过备份，不建议），都会先在数据库同级的 `backup\` 留一份备份，都带事务与前后校验、都可重复执行（已迁移则跳过）。`migrate-v4.mjs` 的默认行为就是 dry-run，写库要显式 `--apply`。
 
 ### `migrate-v3.mjs` 做的三件事
 
@@ -311,10 +317,10 @@
 
 | 库里 `user_version` | 行为 |
 |---|---|
-| 等于 3 | 正常打开，文件不动 |
+| 等于 4 | 正常打开，文件不动 |
 | 0（新文件） | 按当前形状建表并盖章 |
-| < 3 | **抛错**，提示先跑 `migrate-v3.mjs`，文件不动 |
-| > 3 | **抛错**，提示升级插件，文件不动 |
+| < 4 | **抛错**，提示先跑 `migrate-v4.mjs`（v1/v2 还要先跑 v2、v3），文件不动 |
+| > 4 | **抛错**，提示升级插件，文件不动 |
 
 「等于」这一支必须显式写开：先做插入、再看版本号而不处理「已是当前版本」时，插件重启到刚迁移好的库会自己把正常库拒掉。**运行库请先停插件再执行迁移**，回滚方式是用数据库同级的 `backup` 目录下的备份整体覆盖。
 
@@ -345,7 +351,7 @@
 
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION 一](docs/IMPLEMENTATION.md)。
 
-### 4.2 配置项（14 个）
+### 4.2 配置项（15 个）
 
 | 键 | 默认 | 取值范围（超出被夹紧，不报错） | 说明 |
 |---|---|---|---|
@@ -357,6 +363,7 @@
 | `recallLimit` | `5` | ≥ 1 | `memory_recall` 的默认条数（仍受工具侧 20 上限约束） |
 | `recallTokenBudget` | `5200` | ≥ 200 | 单次召回 token 预算 |
 | `detailMaxChars` | `24000` | ≥ 1000 | 单条 memory 原文上限（字符），超出按头 60% / 尾 40% 保留 |
+| `userTextMaxChars` | `500` | ≥ 1 | 返回给模型的 `user_text` 截断上限（字符）；超限直接砍、不加标记，库里仍是全文 |
 | `journalMaxBytes` | `1048576` | ≥ 65536 | journal 分片切换阈值（不计入 L）；单次追加可让分片略超 |
 | `includeSubagents` | `false` | 布尔 | 是否记录子代理会话；`false` 时自动采集与 `memory_save` 都跳过子代理 |
 | `filterSystemInjection` | `true` | 布尔 | 是否过滤整回合都是机器注入的回合（见 §9）；`false` 恢复旧行为（全收） |
@@ -370,7 +377,7 @@
 
 ### 4.3 配置页与生效时机
 
-- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile（`enabled`、`dataDir`、`memoryBlockPath` 不是）（路径要在加载期解析，改它需要重载）。
+- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；12 个运行期字段是 volatile（`enabled`、`dataDir`、`memoryBlockPath` 不是）（路径要在加载期解析，改它需要重载）。
 - **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:103-109` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js` 的 `FIELDS`（11 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
 - `enabled`、`dataDir`、`memoryBlockPath` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
@@ -412,9 +419,9 @@ cd projects\dsh-memory
 
 ### 5.1 跑测试
 
-16 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
+17 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（2026-12-14 逐文件实测，合计 211）：block 17 / capture 23 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 11 / tools 12 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（2026-12-14 逐文件实测，合计 229）：block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -423,7 +430,7 @@ cd projects\dsh-memory
 | 现象 | 原因 / 处理 |
 |---|---|
 | 工具不出现 | `plugin_manager { action: "list_plugins" }` 看 `include:dsh-memory` 的 `fiberPhase`；`null` 表示没激活，`set_plugin` 关开一次 |
-| 启动报「this database is schema vN, but this build needs v3」 | 库比 build 老：停插件，用工作副本的 `scripts/migrate-v3.mjs`（先 `--dry-run`）迁移；报「newer than this build」则是库比插件新，升级插件而不是改库 |
+| 启动报「this database is schema vN, but this build needs v4」 | 库比 build 老：停插件，用工作副本的 `scripts/migrate-v4.mjs`（先 `--dry-run`）迁移；报「newer than this build」则是库比插件新，升级插件而不是改库 |
 | 改了配置页没生效 / 配置页没有表单 | 配置在激活时读一次，`set_plugin false → true` 或重启；表单只对声明为 volatile 的字段渲染（[IMPLEMENTATION 五](docs/IMPLEMENTATION.md)） |
 | 重载后回合被切成两段 | 插件不持久化「本回合未写完的缓冲」，重载后 `Capture.resume()` 从 `snapshotEvents()` 重放到最后一个 `turn/end`；诊断码（`no-open-turn` / `no-turn-start` / `subagent`）说明有没有接上 |
 | `ERR_MODULE_NOT_FOUND` / 兼容性预检拒绝 | 看 `package.json` 的 `peerDependencies` 是否列了该包、版本范围是否覆盖当前运行时；**不要**改成 `dependencies` |
@@ -445,7 +452,7 @@ cd projects\dsh-memory
 ## 7. 实现要求（改这个插件必须守的）
 
 1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 与 `src/schema.js` 的 `Config`，`test/modules.test.mjs` 会拦住漂移。
-2. **volatile 与配置页同步**：能被在线调的字段加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项（当前 11 项），否则界面上调不到。
+2. **volatile 与配置页同步**：能被在线调的字段加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项（当前 12 项），否则界面上调不到。
 3. **表单不由 Host 生成**：`index.js:103-109` 已关自动合成，改配置页只改 `client.js`。
 4. **不要加 `dependencies`**：peer 之外再加依赖会落物理副本、缺映射，反而加载不了。
 5. **运行版是仓库外覆盖**：改完要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载；那里没有 git 历史，只改工作副本也不影响正在使用的记忆库。
@@ -550,33 +557,31 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ---
 
-## 10. 摘要怎么生成
+## 10. memory 存用户原话
 
-一条 memory 的 `summary` 是**这一回合干了什么**的纯过程描述，**不含结论**：
+一条 memory 的 `user_text` 是**这一回合用户消息的完整原文**：不截断、不加省略号、不做过程描述。
 
-```
-<用户原话前 100 字>（运行 N 条命令，修改 M 个文件）；流程：<若干步>；结果：<成功/失败/部分完成>
-```
+- 库里存的是全文，800 字的消息就存 800 字。
+- 它是检索的主要入口：人拿自己说过的话去搜最自然。
+- 子代理的消息照常记录，不按发送者过滤（采集侧只看 `includeSubagents`）。
 
-- 正文（含用户原话）总共 300 字上限，超出按首尾保留截断。
-- 没有用户原话时退化成 `执行 N 次工具调用…`。
-- 用户原话**排在最前面**：人拿自己说过的话去搜最自然，这是召回的主要入口。
+**模型看到的不是全文**：`memory_recall` 卡片与 `memory_open` 返回的 `user_text` 按配置项 `userTextMaxChars`（默认 500 字）截断——超限直接砍到上限字符数，**不追加任何标记**；未超原样返回。库里始终是全文，截断只发生在出口。
 
 ### 10.1 结论不在这里，也不由程序猜
 
 程序**不从工具结果里猜结论**。靠正则抽提交号、路径、退出码有硬伤：会猜错（7 位十六进制不一定是提交号），也会和人自己写的那句对不上。现在结论**只有一条来源**：模型调 `memory_save` 时自己写进 `conclusion` 参数，原样存到 `episodes.conclusion`。详见 §12。
 
-### 10.2 为什么不把结论塞进 summary
+### 10.2 为什么不把结论塞进 user_text
 
-`summary` 与 `conclusion` 各司其职：
+`user_text` 与 `conclusion` 各司其职：
 
-| | `summary` | `episodes.conclusion` |
+| | `memories.user_text` | `episodes.conclusion` |
 |---|---|---|
-| 内容 | 干了什么：原话 + 流程 + 结果 | 产出了什么：一句话 |
-| 谁写 | 程序按规则拼 | **模型自己写**，程序不加工 |
-| 用途 | 列表里给人看，也是用户原话的检索入口 | 检索的核心命中依据 |
+| 内容 | 用户说了什么（完整原话） | 产出了什么：一句话 |
+| 谁写 | 程序原样存 | **模型自己写**，程序不加工 |
+| 用途 | 用户原话的检索入口 | 检索的核心命中依据 |
 
-两者都存「结论」才叫重复。现在 summary 不含结论，`textOf()` 把它们拼进同一份索引文本也不会重复计数。
+两者都存「结论」才叫重复。现在 `user_text` 只装原话，索引文本里不会重复计数。
 
 ---
 ## 11. 记忆区
@@ -662,11 +667,11 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ### 12.4 参与检索
 
-`search.js` 的 `textOf()` 把 `row.conclusion ?? ''` 拼进索引文本。memory 行没有这个键，取到 `''` 被 `filter(Boolean)` 丢掉——**不需要按表分支**。
+`search.js` 的 `textOf(row, user_text)` 把 `row.conclusion ?? ''` 拼进索引文本。memory 行没有这个键，取到 `''` 被 `filter(Boolean)` 丢掉；memory 行的检索文本由它的 `user_text` 顶上来（作为第二个参数传入）。
 
 ### 12.5 为什么不做程序抽取
 
-从工具结果里正则抽提交号 / 路径 / 退出码有三个问题：**会猜错**（任何 7–40 位十六进制都可能被当成提交号）；**和模型自己的话对不上**（同一件事两处说法，检索时互相干扰）；为了防重复索引还得在 `textOf()` 里加「summary 已带结论就跳过这一列」这类判断。只留模型直传一条来源，三个问题一起消失。
+从工具结果里正则抽提交号 / 路径 / 退出码有三个问题：**会猜错**（任何 7–40 位十六进制都可能被当成提交号）；**和模型自己的话对不上**（同一件事两处说法，检索时互相干扰）；为了防重复索引还得在 `textOf()` 里加「摘要已带结论就跳过这一列」这类判断。只留模型直传一条来源，三个问题一起消失。
 
 ### 12.6 迁移
 

@@ -146,7 +146,17 @@ export function capText(text, max) {
   }
 }
 
-function firstUserText(events) {
+/**
+ * The **complete** text of the turn's first user message.
+ *
+ * Not filtered, not clipped: a memory stores what the person actually said, in
+ * full. Subagent sessions are already excluded upstream by
+ * `capture.skipsSubagent()`, so nothing here looks at the sender.
+ *
+ * @param {object[]} events - the turn's buffered events.
+ * @returns {string} the full text, or `''` when the turn has none.
+ */
+export function extractUserText(events) {
   for (const ev of events) {
     if (ev.type !== 'user/message') continue
     const text = textOf(ev.data?.content)
@@ -155,18 +165,17 @@ function firstUserText(events) {
   return ''
 }
 
-/** Total length budget for a memory's `summary` (unchanged since B5). */
-export const SUMMARY_MAX_CHARS = 300
-
 /**
- * Rule-based summary for one turn.
+ * Rule-based per-turn fields: title, action (one readable line), flow, outcome
+ * and tags.
  *
- * Pure process description (N4): what was asked, how it was carried out, how it
- * ended. The conclusion is **not** here — it is a separate thing the model
- * writes through `memory_save`, and it lives on the episode (N1/N5).
+ * The user's own words are **not** part of `action` beyond the title-length
+ * clip: the full text lives in `memories.user_text` (see `extractUserText`).
+ * The conclusion is not here either — the model writes it through
+ * `memory_save` and it lives on the episode.
  */
 export function summarizeTurn(events) {
-  const userText = firstUserText(events)
+  const userText = extractUserText(events)
   const calls = events.filter((e) => e.type === 'tool/call')
   const flow = compactSteps(calls.map(toolStep))
   const outcome = outcomeOf(events)
@@ -182,13 +191,9 @@ export function summarizeTurn(events) {
   const title = firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
   const flowText = flow.length > 0 ? `；流程：${flow.join(' → ')}` : ''
 
-  // The user's own words stay at the front: they are what a person searches
-  // with, and losing them was the recall regression this change also fixes.
   const body = userText
     ? `${clip(userText, 100)}${worked}${flowText}；结果：${outcomeLabel(outcome)}`
     : `执行 ${calls.length} 次工具调用${worked}${flowText}；结果：${outcomeLabel(outcome)}`
-
-  const summary = clip(body, SUMMARY_MAX_CHARS)
 
   const tags = new Set()
   for (const call of calls) tags.add(call.data?.name ?? '')
@@ -200,7 +205,6 @@ export function summarizeTurn(events) {
     flow,
     outcome: outcome.status,
     outcomeNote: outcome.note,
-    summary,
     tags: [...tags].slice(0, 6),
   }
 }

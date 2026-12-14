@@ -48,8 +48,8 @@ test('a fresh database narrows the episode trigger CHECK to three values', () =>
 
 test('a fresh database is stamped user_version 3', () => {
   withStore((store) => {
-    assert.equal(SCHEMA_VERSION, 3)
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 3)
+    assert.equal(SCHEMA_VERSION, 4)
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4)
   })
 })
 
@@ -125,7 +125,7 @@ test('an explicit save still writes and links through the narrowed schema', () =
       tsStart: 1,
       tsEnd: 2,
       title: 't',
-      summary: 's',
+      userText: 's',
       flow: [],
       outcome: 'success',
       outcomeNote: '',
@@ -217,7 +217,7 @@ test('v3: a memory object carries no conclusion at all', () => {
   withStore((store) => {
     store.insertMemory({
       id: 'mem_v3', sessionId: 's1', turn: 1, project: 'p', cwd: '/p',
-      tsStart: 1, tsEnd: 2, title: 't', summary: 's', flow: [], outcome: 'success',
+      tsStart: 1, tsEnd: 2, title: 't', userText: 's', flow: [], outcome: 'success',
       outcomeNote: '', tags: [], content: 'x', contentState: 'full', bytes: 10, contentBytes: 1,
       // A stale caller passing the field must not break the insert.
       conclusion: 'should be ignored',
@@ -232,7 +232,7 @@ test('opening an older database is refused and the file is left untouched', () =
   const dir = mkdtempSync(join(tmpdir(), 'dshmem-schema-old-'))
   const path = join(dir, 'old.db')
   try {
-    // A v2-shaped database: memories still has the column.
+    // A v2-shaped database (old column names throughout): must be refused by name.
     const raw = new DatabaseSync(path)
     raw.exec(`
       CREATE TABLE memories (
@@ -247,7 +247,7 @@ test('opening an older database is refused and the file is left untouched', () =
     `)
     raw.close()
 
-    assert.throws(() => new Store(path), /migrate-v3\.mjs/, 'must name the migration script')
+    assert.throws(() => new Store(path), /migrate-v4\.mjs/, 'must name the migration script')
 
     const check = new DatabaseSync(path, { readOnly: true })
     assert.equal(check.prepare('PRAGMA user_version').get().user_version, 2, 'version must not move')
@@ -272,16 +272,16 @@ test('opening a brand-new path creates the current schema version', () => {
 // The gap that let a P0 through: every earlier case either created a file or
 // expected a refusal, so nothing exercised the ordinary restart path — open an
 // existing file whose version **is** SCHEMA_VERSION. That is what happens right
-// after `migrate-v3.mjs`, and it must work.
+// after `migrate-v4.mjs`, and it must work.
 
-test('opening an existing v3 database succeeds', () => {
+test('opening an existing v4 database succeeds', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dshmem-schema-reopen-'))
   const path = join(dir, 'engram.db')
   try {
     const first = new Store(path)
     first.insertMemory({
       id: 'mem_reopen', sessionId: 's1', turn: 1, project: 'p', cwd: '/p',
-      tsStart: 1, tsEnd: 2, title: '重开', summary: '重开一次读得回来', flow: [],
+      tsStart: 1, tsEnd: 2, title: '重开', userText: '重开一次读得回来', flow: [],
       outcome: 'success', outcomeNote: '', tags: [], content: '正文', contentState: 'full',
       bytes: 10, contentBytes: 2,
     })
@@ -303,7 +303,7 @@ test('opening an existing v3 database succeeds', () => {
     try {
       assert.equal(second.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION, 'version stays put')
       const memory = second.getMemory('mem_reopen')
-      assert.equal(memory.summary, '重开一次读得回来')
+      assert.equal(memory.userText, '重开一次读得回来')
       const episode = second.getEpisode('ep_reopen')
       assert.equal(episode.conclusion, '提交 abc1234：重开后还在')
       const after = second.counts()

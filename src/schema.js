@@ -37,6 +37,10 @@ export const Config = Schema.object({
     .default(DEFAULTS.detailMaxChars)
     .description('Per-item character cap stored for one memory body.')
     .volatile(),
+  userTextMaxChars: Schema.number()
+    .default(DEFAULTS.userTextMaxChars)
+    .description('Character cap for the user text returned by memory_recall / memory_open.')
+    .volatile(),
   journalMaxBytes: Schema.number()
     .default(DEFAULTS.journalMaxBytes)
     .description('Size cap of one journal segment.')

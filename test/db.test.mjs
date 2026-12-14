@@ -47,7 +47,7 @@ const memory = (id, turn, at = 1000) => ({
   tsStart: at,
   tsEnd: at,
   title: 'm-' + id,
-  summary: 'summary',
+  userText: 'user text',
   flow: [],
   outcome: 'success',
   outcomeNote: '',
@@ -79,7 +79,7 @@ test('rejects a duplicate (session_id, turn)', () => {
   })
 })
 
-test('trim keeps the summary row and frees only the transcript bytes', () => {
+test('trim keeps the memory row and frees only the transcript bytes', () => {
   withStore((store) => {
     store.insertMemory(memory('m1', 1))
     const freed = store.trimMemory('m1')
@@ -87,7 +87,7 @@ test('trim keeps the summary row and frees only the transcript bytes', () => {
     const row = store.getMemory('m1')
     assert.equal(row.content, null)
     assert.equal(row.contentState, 'trimmed')
-    assert.equal(row.summary, 'summary')
+    assert.equal(row.userText, 'user text')
     assert.equal(store.trimMemory('m1'), 0, 'second trim is a no-op')
   })
 })

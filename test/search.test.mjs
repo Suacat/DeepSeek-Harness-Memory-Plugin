@@ -21,8 +21,8 @@ function world({ dims = 384 } = {}) {
   }
 }
 
-function addMemory(w, { id, title, summary, project = 'p', tsEnd = 1000, turn }) {
-  const { vec, vecScale } = w.search.encodeFor('memory', `${title}\n${summary}`)
+function addMemory(w, { id, title, userText, project = 'p', tsEnd = 1000, turn }) {
+  const { vec, vecScale } = w.search.encodeFor('memory', [title, userText].join('\n'))
   const row = {
     id,
     sessionId: 's1',
@@ -32,7 +32,7 @@ function addMemory(w, { id, title, summary, project = 'p', tsEnd = 1000, turn })
     tsStart: tsEnd,
     tsEnd,
     title,
-    summary,
+    userText,
     flow: [],
     outcome: 'success',
     outcomeNote: '',
@@ -83,11 +83,11 @@ function addEpisode(w, { id, title, action, project = 'p', tsEnd = 1000, memoryI
 test('episodes are returned before memories', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '修复沙箱拒写', summary: '定位 ACL 并重建权限', turn: 1 })
+    addMemory(w, { id: 'm1', title: '修复沙箱拒写', userText: '定位 ACL 并重建权限', turn: 1 })
     assert.equal(w.search.memories.get('m1').content, undefined, 'index must not retain transcripts')
     assert.ok(w.store.getMemory('m1').content, 'DB still has the transcript')
     addEpisode(w, { id: 'ep1', title: '修复沙箱 ACL', action: '定位并修复沙箱拒写问题', memoryIds: ['m1'] })
-    addMemory(w, { id: 'm2', title: '沙箱配置说明', summary: '记录沙箱参数', turn: 2 })
+    addMemory(w, { id: 'm2', title: '沙箱配置说明', userText: '记录沙箱参数', turn: 2 })
 
     const { episodes, memories } = w.search.recall({ query: '沙箱', limit: 5, project: 'p' })
     assert.equal(episodes[0].row.id, 'ep1')
@@ -100,7 +100,7 @@ test('episodes are returned before memories', () => {
 test('memories fill the remaining slots when no episode matches', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm9', title: '记忆库设计', summary: '本地向量索引与淘汰策略', turn: 9 })
+    addMemory(w, { id: 'm9', title: '记忆库设计', userText: '本地向量索引与淘汰策略', turn: 9 })
     addEpisode(w, { id: 'ep9', title: '无关任务', action: '调整构建脚本', memoryIds: [] })
 
     const { episodes, memories } = w.search.recall({ query: '记忆库 向量', limit: 5, project: 'p' })
@@ -115,7 +115,7 @@ test('limit caps the episode stage and leaves no room for memories', () => {
   const w = world()
   try {
     addEpisode(w, { id: 'ep1', title: '沙箱问题 A', action: '修复沙箱', tsEnd: 2000 })
-    addMemory(w, { id: 'm1', title: '沙箱问题 B', summary: '沙箱细节', turn: 1, tsEnd: 1000 })
+    addMemory(w, { id: 'm1', title: '沙箱问题 B', userText: '沙箱细节', turn: 1, tsEnd: 1000 })
     const { episodes, memories } = w.search.recall({ query: '沙箱', limit: 1, project: 'p' })
     assert.equal(episodes.length, 1)
     assert.equal(memories.length, 0)
@@ -127,8 +127,8 @@ test('limit caps the episode stage and leaves no room for memories', () => {
 test('project filter excludes other projects but keeps global rows', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '沙箱 A', summary: '沙箱', project: 'other', turn: 1 })
-    addMemory(w, { id: 'm2', title: '沙箱 B', summary: '沙箱', project: 'p', turn: 2 })
+    addMemory(w, { id: 'm1', title: '沙箱 A', userText: '沙箱', project: 'other', turn: 1 })
+    addMemory(w, { id: 'm2', title: '沙箱 B', userText: '沙箱', project: 'p', turn: 2 })
     const { memories } = w.search.recall({ query: '沙箱', limit: 5, project: 'p' })
     assert.deepEqual(memories.map((h) => h.row.id), ['m2'])
   } finally {
@@ -139,7 +139,7 @@ test('project filter excludes other projects but keeps global rows', () => {
 test('rebuild does not load transcripts into the index', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '大原文', summary: '摘要', turn: 1 })
+    addMemory(w, { id: 'm1', title: '大原文', userText: '摘要', turn: 1 })
     const again = new Search(w.store, { dims: 384, recencyBoost: 0 })
     again.rebuild()
     assert.equal(again.memories.get('m1').content, undefined)
@@ -152,7 +152,7 @@ test('rebuild does not load transcripts into the index', () => {
 test('changing embedDims re-encodes existing rows', () => {
   const w = world({ dims: 64 })
   try {
-    addMemory(w, { id: 'm1', title: '沙箱', summary: '修复', turn: 1 })
+    addMemory(w, { id: 'm1', title: '沙箱', userText: '修复', turn: 1 })
     assert.equal(w.store.getMemory('m1').vec.length, 64)
     assert.equal(w.store.getMeta('embed_dims'), 64)
 
@@ -170,7 +170,7 @@ test('changing embedDims re-encodes existing rows', () => {
 test('unrelated queries return nothing instead of noise', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '数据库迁移', summary: 'SQLite schema 升级', turn: 1 })
+    addMemory(w, { id: 'm1', title: '数据库迁移', userText: 'SQLite schema 升级', turn: 1 })
     const { episodes, memories } = w.search.recall({ query: '今天天气怎么样', limit: 5, project: 'p' })
     assert.equal(episodes.length + memories.length, 0)
   } finally {
@@ -189,7 +189,7 @@ const idsOf = ({ episodes, memories }) => [
 test('D1: an episode and its member both rank high, only the episode returns', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL 并重建权限', turn: 1 })
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', userText: '定位 ACL 并重建权限', turn: 1 })
     addEpisode(w, { id: 'ep1', title: '沙箱拒写修复', action: '定位 ACL 并重建权限', memoryIds: ['m1'] })
 
     for (const limit of [1, 2, 5]) {
@@ -207,8 +207,8 @@ test('D1: an episode and its member both rank high, only the episode returns', (
 test('D1: the dedup holds across different queries on the same data', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL 并重建权限', turn: 1 })
-    addMemory(w, { id: 'm2', title: '日志轮转', summary: '按天切分 events 文件', turn: 2 })
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', userText: '定位 ACL 并重建权限', turn: 1 })
+    addMemory(w, { id: 'm2', title: '日志轮转', userText: '按天切分 events 文件', turn: 2 })
     addEpisode(w, { id: 'ep1', title: '沙箱拒写修复', action: '定位 ACL 并重建权限', memoryIds: ['m1'] })
     addEpisode(w, { id: 'ep2', title: '日志轮转', action: '按天切分 events 文件', memoryIds: ['m2'] })
 
@@ -236,7 +236,7 @@ test('D1: a memory whose episode did NOT match is still returned', () => {
     // The episode talks about something else, so the query must not match it;
     // its member memory does match and must survive the dedup. This is the
     // dangerous side effect: an over-eager `covered` set would swallow it.
-    addMemory(w, { id: 'm1', title: 'SQLite 索引优化', summary: '给 memories 加复合索引', turn: 1 })
+    addMemory(w, { id: 'm1', title: 'SQLite 索引优化', userText: '给 memories 加复合索引', turn: 1 })
     addEpisode(w, { id: 'ep1', title: '部署脚本调整', action: '修改 docker compose 端口', memoryIds: ['m1'] })
 
     const out = w.search.recall({ query: 'SQLite 索引 复合', limit: 5, project: 'p' })
@@ -250,8 +250,8 @@ test('D1: a memory whose episode did NOT match is still returned', () => {
 test('D1: a memory shared by two episodes is skipped once, not twice', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL', turn: 1 })
-    addMemory(w, { id: 'm2', title: '沙箱补充', summary: '重建沙箱 ACL', turn: 2 })
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', userText: '定位 ACL', turn: 1 })
+    addMemory(w, { id: 'm2', title: '沙箱补充', userText: '重建沙箱 ACL', turn: 2 })
     addEpisode(w, { id: 'ep1', title: '沙箱任务 A', action: '修复沙箱 ACL', memoryIds: ['m1', 'm2'] })
     addEpisode(w, { id: 'ep2', title: '沙箱任务 B', action: '再修沙箱 ACL', memoryIds: ['m1'] })
 
@@ -268,8 +268,8 @@ test('D1: a memory shared by two episodes is skipped once, not twice', () => {
 test('D1: a memory with no episode at all is never deduped away', () => {
   const w = world()
   try {
-    addMemory(w, { id: 'm1', title: '沙箱拒写修复', summary: '定位 ACL', turn: 1 })
-    addMemory(w, { id: 'm2', title: '独立记录', summary: '没有任何 episode 覆盖', turn: 2 })
+    addMemory(w, { id: 'm1', title: '沙箱拒写修复', userText: '定位 ACL', turn: 1 })
+    addMemory(w, { id: 'm2', title: '独立记录', userText: '没有任何 episode 覆盖', turn: 2 })
     addEpisode(w, { id: 'ep1', title: '沙箱任务', action: '修复沙箱 ACL', memoryIds: ['m1'] })
 
     const out = w.search.recall({ query: '沙箱 ACL 独立记录', limit: 5, project: 'p' })
@@ -300,7 +300,7 @@ test('v3: an episode conclusion is searchable', () => {
 test('v3: a memory row has no conclusion, and its indexed text has no literal undefined', () => {
   const w = world()
   try {
-    const row = addMemory(w, { id: 'mem_v3', title: '普通记录', summary: '运行 3 条命令；结果：成功', turn: 1 })
+    const row = addMemory(w, { id: 'mem_v3', title: '普通记录', userText: '运行 3 条命令；结果：成功', turn: 1 })
     assert.equal('conclusion' in row, false, 'memories have no conclusion in v3')
     const text = w.search.textOf(row)
     assert.equal(text.includes('undefined'), false, `got: ${text}`)
@@ -314,12 +314,13 @@ test('v3: a memory row has no conclusion, and its indexed text has no literal un
 test('v3: textOf does not branch on the table — an empty conclusion is simply dropped', () => {
   const w = world()
   try {
-    const memoryLike = { title: 'T', summary: 'S', flow: [], tags: [], project: 'p' }
+    const memoryLike = { title: 'T', flow: [], tags: [], project: 'p' }
     const episodeLike = { title: 'T', action: 'A', conclusion: 'C', flow: [], tags: [], project: 'p' }
-    assert.equal(w.search.textOf(memoryLike), ['T', 'S', 'p'].join('\n'))
+    // A memory row has no `action`; its wording arrives as the second argument.
+    assert.equal(w.search.textOf(memoryLike, 'S'), ['T', 'S', 'p'].join('\n'))
     assert.equal(w.search.textOf(episodeLike), ['T', 'A', 'C', 'p'].join('\n'))
     // An explicit null behaves like a missing key.
-    assert.equal(w.search.textOf({ ...memoryLike, conclusion: null }), w.search.textOf(memoryLike))
+    assert.equal(w.search.textOf({ ...memoryLike, conclusion: null }, 'S'), w.search.textOf(memoryLike, 'S'))
   } finally {
     w.close()
   }

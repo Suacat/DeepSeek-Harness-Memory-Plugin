@@ -7,15 +7,20 @@ import { Store } from '../src/db.js'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Search } from '../src/search.js'
 import { Writer } from '../src/evict.js'
-import { registerSubagentNotices, registerTools } from '../src/tools.js'
+import { capUserText, registerSubagentNotices, registerTools } from '../src/tools.js'
 import { resolveConfig } from '../src/config.js'
 import { blockPath, writeBlock } from '../src/block.js'
 
 const DAY = 86400000
 
-function world({ evictGraceDays = 7, memoryBlockMaxChars } = {}) {
+function world({ evictGraceDays = 7, memoryBlockMaxChars, userTextMaxChars } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dshmem-tools-'))
-  const config = resolveConfig({ evictGraceDays, dataDir: dir, ...(memoryBlockMaxChars === undefined ? {} : { memoryBlockMaxChars }) })
+  const config = resolveConfig({
+    evictGraceDays,
+    dataDir: dir,
+    ...(memoryBlockMaxChars === undefined ? {} : { memoryBlockMaxChars }),
+    ...(userTextMaxChars === undefined ? {} : { userTextMaxChars }),
+  })
   const store = new Store(join(dir, 'engram.db'))
   const search = new Search(store, { dims: config.embedDims })
   search.rebuild()
@@ -42,6 +47,7 @@ function world({ evictGraceDays = 7, memoryBlockMaxChars } = {}) {
   return {
     dir,
     store,
+    search,
     tools,
     sections,
     agentListeners,
@@ -81,7 +87,7 @@ const memory = (id, turn, at) => ({
   tsStart: at,
   tsEnd: at,
   title: id,
-  summary: 's',
+  userText: 's',
   flow: [],
   outcome: 'success',
   outcomeNote: '',
@@ -287,4 +293,104 @@ test('a main-session agent is never guarded or messaged', () => {
   } finally {
     w.close()
   }
+})
+// --- user_text: the complete wording is stored, the card is capped -------------
+
+function insertMemoryWithText(w, { id, turn, at, userText }) {
+  w.store.insertMemory({
+    id,
+    sessionId: 's1',
+    turn,
+    project: 'p',
+    cwd: '/p',
+    tsStart: at,
+    tsEnd: at,
+    title: id,
+    userText,
+    flow: [],
+    outcome: 'success',
+    outcomeNote: '',
+    tags: [],
+    content: 'body',
+    contentState: 'full',
+    bytes: 10,
+    contentBytes: 4,
+  })
+  // Rebuild so the in-memory index sees a row written straight to the store.
+  w.search.rebuild()
+}
+
+test('capUserText cuts at the limit with no marker and leaves short text alone', () => {
+  const long = '长'.repeat(800)
+  assert.equal(capUserText(long, 500).length, 500, 'cut exactly at the cap')
+  assert.equal(capUserText(long, 500).includes('…'), false, 'no ellipsis is added')
+  assert.equal(capUserText(long, 500).includes('已截断'), false, 'no truncation notice is added')
+  assert.equal(capUserText(long, 500), long.slice(0, 500))
+  assert.equal(capUserText('短文本', 500), '短文本', 'text under the cap comes back byte for byte')
+  assert.equal(capUserText('正好五个字', 5), '正好五个字', 'exactly at the cap is untouched')
+  assert.equal(capUserText(null, 500), '')
+})
+
+test('memory_recall caps user_text at userTextMaxChars and keeps the stored row whole', async () => {
+  const w = world({ userTextMaxChars: 20 })
+  try {
+    const long = '部署一个服务'.repeat(160)
+    insertMemoryWithText(w, { id: 'mLong', turn: 1, at: Date.now() - DAY, userText: long })
+    const result = await w.tools.get('memory_recall').execute({ query: '部署服务', scope: 'all' }, { agent: { session: { id: 's1', header: { cwd: '/p' } } } })
+    const card = result.items.find((item) => item.id === 'mLong')
+    assert.ok(card, 'the memory must be recalled')
+    assert.equal(card.user_text.length, 20, 'the card carries at most the configured cap')
+    assert.equal(card.user_text, long.slice(0, 20))
+    assert.equal(card.user_text.includes('…'), false, 'no marker on a capped value')
+    assert.equal('summary' in card, false, 'the old field name is gone')
+    // The row itself is untouched: only the way out is capped.
+    assert.equal(w.store.getMemory('mLong').userText, long) // exactly what the store holds
+  } finally {
+    w.close()
+  }
+})
+
+test('memory_recall leaves user_text alone when it fits, and the value comes from config', async () => {
+  const short = '一句话'.repeat(10)
+  for (const [cap, expected] of [[500, short], [20, short.slice(0, 20)]]) {
+    const w = world({ userTextMaxChars: cap })
+    try {
+      insertMemoryWithText(w, { id: 'm1', turn: 1, at: Date.now() - DAY, userText: short })
+      const result = await w.tools.get('memory_recall').execute({ query: '一句话', scope: 'all' }, { agent: { session: { id: 's1', header: { cwd: '/p' } } } })
+      const card = result.items.find((item) => item.id === 'm1')
+      assert.ok(card)
+      assert.equal(card.user_text, expected, `cap ${cap}`)
+    } finally {
+      w.close()
+    }
+  }
+})
+
+test('memory_open applies the same cap to the user_text it returns', async () => {
+  const w = world({ userTextMaxChars: 12 })
+  try {
+    const long = '检查日志文件'.repeat(60)
+    insertMemoryWithText(w, { id: 'mOpen', turn: 1, at: Date.now() - DAY, userText: long })
+    const opened = await w.tools.get('memory_open').execute({ ids: ['mOpen'] }, { agent: { session: { id: 's1', header: { cwd: '/p' } } } })
+    assert.equal(opened.items.length, 1)
+    assert.equal(opened.items[0].user_text, long.slice(0, 12))
+    assert.equal(opened.items[0].body, 'body', 'the transcript body keeps its own maxChars rule')
+  } finally {
+    w.close()
+  }
+})
+
+test('the config form exposes userTextMaxChars right after detailMaxChars', async () => {
+  const fs = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname } = await import('node:path')
+  const here = dirname(fileURLToPath(import.meta.url))
+  const source = fs.readFileSync(join(here, '..', 'client.js'), 'utf8')
+  assert.ok(source.includes("{ key: 'userTextMaxChars', kind: 'number' }"), 'the field is in FIELDS')
+  assert.ok(source.includes("userTextMaxChars: 'User text cap (chars)'"), 'English label')
+  assert.ok(source.includes("userTextMaxChars: '用户原话上限（字符）'"), 'Chinese label')
+  const detail = source.indexOf("{ key: 'detailMaxChars'")
+  const user = source.indexOf("{ key: 'userTextMaxChars'")
+  assert.ok(detail >= 0 && user > detail, 'userTextMaxChars follows detailMaxChars')
+  assert.equal(source.slice(detail, user).includes('kind:'), true)
 })

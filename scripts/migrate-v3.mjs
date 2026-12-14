@@ -198,7 +198,17 @@ function main() {
 
     // Checked before `isMigrated()`: a database from a newer build also lacks
     // `memories.conclusion`, so it would otherwise be reported as migrated.
+    //
+    // A v4 database (a later script already ran) is the one harmless case: the
+    // version it wanted is certainly present, so re-running this out of order
+    // must not fail an upgrade script chain. Anything further ahead is still
+    // refused — this build cannot know what it contains.
     if (userVersion(db) > SCHEMA_VERSION) {
+      if (userVersion(db) === SCHEMA_VERSION + 1) {
+        step('skip', { reason: `already schema v${userVersion(db)}, past this script's v${SCHEMA_VERSION}` })
+        report.result = 'already-migrated'
+        return finish(db, report)
+      }
       step('abort', { reason: `user_version ${userVersion(db)} is newer than this script (${SCHEMA_VERSION})` })
       report.result = 'refused'
       console.log(JSON.stringify(report, null, 2))

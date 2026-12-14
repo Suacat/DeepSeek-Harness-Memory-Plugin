@@ -45,7 +45,7 @@ function makeMemory(world, { id, turn, size = 200, at = 1000 + counter++, conten
     tsStart: at,
     tsEnd: at,
     title: id ?? `m${counter}`,
-    summary: '沙箱 测试',
+    userText: '沙箱 测试',
     flow: [],
     outcome: 'success',
     outcomeNote: '',
@@ -170,7 +170,7 @@ test('deleting an episode trims the transcripts it was the last owner of', () =>
 
     assert.equal(w.store.getEpisode('ep1'), undefined)
     const survivor = w.store.getMemory('m1')
-    assert.ok(survivor, 'memory row survives its last summary being deleted')
+    assert.ok(survivor, 'memory row survives the episode that linked it being deleted')
     assert.equal(survivor.content, null)
     assert.equal(survivor.contentState, 'trimmed')
   } finally {
@@ -291,7 +291,7 @@ test('deleting an out-of-grace episode still trims its unowned memory', () => {
     assert.equal(w.store.getEpisode('ep1'), undefined)
     const survivor = w.store.getMemory('m1')
     assert.equal(survivor.contentState, 'trimmed')
-    assert.equal(survivor.summary, '沙箱 测试')
+    assert.equal(survivor.userText, '沙箱 测试')
   } finally {
     w.close()
   }

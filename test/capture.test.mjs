@@ -306,7 +306,7 @@ test('closeEpisode is gone from Capture', () => {
   }
 })
 
-test('explicit_save journals the transcripts before writing the summary', () => {
+test('explicit_save journals the transcripts before writing the episode', () => {
   const w = world()
   try {
     const s = session()
@@ -516,6 +516,65 @@ test('N5: linking members later does not change an episode conclusion', () => {
     w.capture.observe(s, events[4])
     assert.equal(w.store.episodeMemoryIds(episode.id).length, 1, 'the member did link')
     assert.equal(w.store.getEpisode(episode.id).conclusion, 'AI 当场写下')
+  } finally {
+    w.close()
+  }
+})
+
+// --- user_text: what a memory stores about the user ---------------------------
+
+function turnWithUser(id, startAt, userText) {
+  const events = turn(id, startAt)
+  events[1] = {
+    type: 'user/message',
+    seq: 2,
+    time: startAt + 1000,
+    data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: userText }] },
+  }
+  return events
+}
+
+test('an 800-character user message is stored whole, with no ellipsis', () => {
+  const w = world()
+  try {
+    const s = session()
+    const long = '部署一个长服务文本'.repeat(88) + 'x'.repeat(8) // exactly 800 characters
+    assert.equal(long.length, 800)
+    for (const event of turnWithUser(1, Date.now() - 10000, long)) w.capture.observe(s, event)
+
+    const memory = w.store.allMemories()[0]
+    assert.equal(memory.userText.length, 800, 'the full wording is kept')
+    assert.equal(memory.userText, long, 'byte for byte')
+    assert.equal(memory.userText.includes('…'), false, 'no ellipsis')
+    assert.equal(memory.userText.includes('流程：'), false, 'no process description is appended')
+    assert.equal(memory.userText.includes('结果：'), false, 'no outcome suffix is appended')
+  } finally {
+    w.close()
+  }
+})
+
+test('a subagent turn keeps its user text verbatim when subagents are captured', () => {
+  const w = world({ includeSubagents: true })
+  try {
+    const sub = { ...session('sub1'), header: { origin: 'subagent', cwd: 'C:\\work\\demo' } }
+    const notice = '请把 auth 模块的测试补上，失败要标出来'
+    for (const event of turnWithUser(1, Date.now() - 10000, notice)) w.capture.observe(sub, event)
+    const memory = w.store.allMemories()[0]
+    assert.equal(memory.userText, notice, 'the subagent wording is stored as it is, with nothing filtered')
+  } finally {
+    w.close()
+  }
+})
+
+test('the memory bytes account for the user text, not a process description', () => {
+  const w = world()
+  try {
+    const s = session()
+    const long = '部署一个长服务文本'.repeat(88) + 'x'.repeat(8)
+    for (const event of turnWithUser(1, Date.now() - 10000, long)) w.capture.observe(s, event)
+    const memory = w.store.allMemories()[0]
+    const expected = Buffer.byteLength(memory.userText, 'utf8') + Buffer.byteLength(memory.title, 'utf8') + w.config.embedDims + 256
+    assert.equal(memory.bytes, expected)
   } finally {
     w.close()
   }
