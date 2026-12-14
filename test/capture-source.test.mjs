@@ -96,20 +96,54 @@ test('a relay-form message gets the uniform title', () => {
   }
 })
 
-test('a subagent-settled notice keeps an ordinary title and still gets stored', () => {
+test('a subagent-settled notice gets its own title from source.summary', () => {
   // SubagentSettledMessageSource is kind 'subagent-settled' + form 'notice': the
-  // runtime's account of a child settling, not a relay. It is saved like any
-  // other message, but it must not borrow the relay title.
+  // runtime's account of a child settling, not a relay. Different title prefix,
+  // and no round number — it is not a relay.
   const w = world()
   try {
     const s = session()
-    for (const e of turn(1, [userMessage('子代理已结束：完成', { source: { kind: 'subagent-settled', form: 'notice' } })], Date.now() - 60_000)) {
+    const source = { kind: 'subagent-settled', form: 'notice', summary: 'stopped by user' }
+    for (const e of turn(1, [userMessage('子代理已结束：停止', { source })], Date.now() - 60_000)) w.capture.observe(s, e)
+    const memory = w.store.allMemories()[0]
+    assert.equal(memory.title, '子代理通知：stopped by user')
+    assert.equal(memory.userText, '子代理已结束：停止', 'S4: verbatim')
+  } finally {
+    w.close()
+  }
+})
+
+test('a settle notice without a summary falls back to the first line, never a round number', () => {
+  const w = world()
+  try {
+    const s = session()
+    for (const e of turn(1, [userMessage('子代理已结束：完成\n第二行', { source: { kind: 'subagent-settled', form: 'notice' } })], Date.now() - 60_000)) {
       w.capture.observe(s, e)
     }
-    const memory = w.store.allMemories()[0]
-    assert.doesNotMatch(memory.title, /^子代理：/)
-    assert.match(memory.title, /子代理已结束/)
-    assert.equal(memory.userText, '子代理已结束：完成')
+    assert.equal(w.store.allMemories()[0].title, '子代理通知：子代理已结束：完成')
+  } finally {
+    w.close()
+  }
+})
+
+test('relays and settle notices keep separate title shapes in one session', () => {
+  const w = world()
+  try {
+    const s = session()
+    const relay = { kind: 'agent-message', form: 'relay', agent: 'worker' }
+    for (const e of turn(1, [userMessage('转达一', { source: relay })], Date.now() - 300_000)) w.capture.observe(s, e)
+    for (const e of turn(2, [userMessage('结束了', { source: { kind: 'subagent-settled', form: 'notice', summary: 'done' } })], Date.now() - 200_000)) w.capture.observe(s, e)
+    for (const e of turn(3, [userMessage('转达二', { source: relay })], Date.now() - 100_000)) w.capture.observe(s, e)
+    // allMemories() orders by ts_end; the turns above were fed oldest-first, so
+    // sort by turn to compare in conversation order.
+    const titles = w.store
+      .allMemories()
+      .slice()
+      .sort((a, b) => a.turn - b.turn)
+      .map((m) => m.title)
+    assert.equal(titles[0], '子代理：worker（第 1 轮）')
+    assert.equal(titles[1], '子代理通知：done', 'a notice does not consume a round number')
+    assert.equal(titles[2], '子代理：worker（第 2 轮）')
   } finally {
     w.close()
   }

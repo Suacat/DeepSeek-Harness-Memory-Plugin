@@ -197,8 +197,9 @@ export class Capture {
     }
 
     // Every turn is stored — there is no injection filter. Only the *title*
-    // distinguishes a message relayed by another agent (see src/source.js), and
-    // such a turn takes the next round number for this session.
+    // distinguishes messages that came from another agent (see src/source.js):
+    // a relay is titled with a round number, a settle notice with its summary.
+    // Only relays consume a round number.
     const relayed = firstRelayedMessage(events)
     if (relayed) state.relayedTurns += 1
     const summary = summarizeTurn(events, { round: state.relayedTurns })

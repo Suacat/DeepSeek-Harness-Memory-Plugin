@@ -523,22 +523,31 @@ Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
 | `source.kind === 'agent-message'` | 官方 `AgentMessageSource.kind`：两个 agent 之间的一条消息，主判据 |
 | `source.form === 'relay'` | 同一个 `AgentMessageSource` 固定的 `form`，官网定义：「A message another agent addressed to this one.」 |
 
-**`subagent-settled` 不算**：它是运行时对子代理结局的陈述（`SubagentSettledMessageSource`，`kind: 'subagent-settled'` + `form: 'notice'`）。官网特意把它和 `agent-message` 分成两个 kind——一个是发送方自己选的内容，一个是管理器在陈述子级结局，合起来会把子级没说过的话记在它头上。它照常入库，但**不套转发标题**。
+**`subagent-settled` 是另一类**：它是运行时对子代理结局的陈述（`SubagentSettledMessageSource`，`kind: 'subagent-settled'` + `form: 'notice'`）。官网特意把它和 `agent-message` 分成两个 kind——一个是发送方自己选的内容，一个是管理器在陈述子级结局，合起来会把子级没说过的话记在它头上。所以它**不套转发标题**，改用下面 §9.2 的通知标题。
 
 代码在 `src/source.js` 的 `isSubagentSource()`，**不写死任何具体 kind 清单**——`MessageSource` 是 merge-extensible sum type，列清单一定会过期。
 
-### 9.2 子代理消息的标题
+### 9.2 两类来源，两种标题
 
-命中上面判据的回合，标题统一成：
+**A. 转发消息（`agent-message` / `form: 'relay'`）**
 
 ```
 子代理：<来源标签>（第 n 轮）
 ```
 
 - **来源标签**：取得到子代理名就用名字（`agent` / `agentName` / `name` / `from`），取不到就用 `source.kind`，再取不到是「未知来源」。
-- **n**：这个会话里第几个子代理消息回合，从 1 开始。
+- **n**：这个会话里第几个转发回合，从 1 开始（插件重载后重新计数）；**通知不占号**。
 
-`user_text` 仍然是消息原文，**逐字保存**：不加前缀、不拼接、不截断。一个回合里有多条子代理消息时取**第一条**。
+**B. 运行时通知（`subagent-settled`，`form: 'notice'`）**
+
+```
+子代理通知：<summary>
+```
+
+- **summary**：直接取官网该 source 自带的 `source.summary`（「One-line account of how the child ended.」），**不从正文猜**；缺失或空时退到消息首行前 40 字，再没有就是「未知」。
+- 不带轮次编号。
+
+`user_text` 仍然是消息原文，**逐字保存**：不加前缀、不拼接、不截断。一个回合里有多条子代理消息（A 或 B）时取**第一条**。
 
 非子代理消息的标题逻辑不变：用户消息首行截 40 字，没有用户消息则是 `执行 <首个工具>` 或「未命名任务」。
 

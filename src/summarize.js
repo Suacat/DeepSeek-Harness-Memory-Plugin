@@ -1,6 +1,6 @@
 /** Deterministic, model-free summaries and timestamped transcripts. */
 
-import { isSubagentSource, subagentLabel } from './source.js'
+import { classifySource, isSubagentSource, settledLabel, subagentLabel } from './source.js'
 
 const OUTCOME_RANK = { success: 0, partial: 1, failure: 2 }
 
@@ -152,9 +152,9 @@ export function capText(text, max) {
  * The **complete** text of the turn's first user message.
  *
  * Not clipped and not reworded: a memory stores what arrived, in full. When the
- * turn carries a message relayed by another agent, that message's text is the
- * one kept (the first of them, if several) — the words are still exactly what
- * was received. Subagent *sessions* are excluded upstream by
+ * turn carries a message from another agent (a relay or a settle notice), that
+ * message's text is the one kept (the first of them, if several) — the words
+ * are still exactly what was received. Subagent *sessions* are excluded upstream by
  * `capture.skipsSubagent()`; this only looks at where a message came from.
  *
  * @param {object[]} events - the turn's buffered events.
@@ -162,8 +162,11 @@ export function capText(text, max) {
  */
 export function extractUserText(events) {
   const users = events.filter((ev) => ev.type === 'user/message')
-  const relayed = users.find((ev) => isSubagentSource(ev.data?.source))
-  for (const ev of relayed ? [relayed, ...users] : users) {
+  // A message from another agent wins: it is the turn's content, whatever else
+  // arrived alongside it. Both documented kinds count here (relay and settle
+  // notice); the title decides how each one is labelled.
+  const fromAgent = users.find((ev) => classifySource(ev.data?.source) !== 'ordinary')
+  for (const ev of fromAgent ? [fromAgent, ...users] : users) {
     const text = textOf(ev.data?.content)
     if (text) return text
   }
@@ -180,9 +183,24 @@ export function firstRelayedMessage(events) {
   return events.find((ev) => ev.type === 'user/message' && isSubagentSource(ev.data?.source))
 }
 
-/** Title shape for a turn whose first message was relayed by another agent. */
+/** Title shape for a turn whose first relayed message came from another agent. */
 export function subagentTitle(source, round) {
   return `子代理：${subagentLabel(source)}（第 ${round} 轮）`
+}
+
+/** Title shape for a turn whose first message is the runtime reporting a child settling. */
+export function settledTitle(source, text) {
+  return `子代理通知：${settledLabel(source, text)}`
+}
+
+/** The first message of either subagent kind in this turn, with its class. */
+export function firstSubagentMessage(events) {
+  for (const ev of events) {
+    if (ev.type !== 'user/message') continue
+    const kind = classifySource(ev.data?.source)
+    if (kind !== 'ordinary') return { event: ev, kind }
+  }
+  return undefined
 }
 
 /**
@@ -208,10 +226,12 @@ export function summarizeTurn(events, { round = 1 } = {}) {
   const worked = work.length > 0 ? `（${work.join('，')}）` : ''
 
   const firstLine = clip(userText.split('\n').find((line) => line.trim()) ?? '', 40)
-  const relayed = firstRelayedMessage(events)
-  const title = relayed
-    ? subagentTitle(relayed.data?.source, Number.isFinite(round) ? round : 1)
-    : firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
+  const subagent = firstSubagentMessage(events)
+  const title = subagent === undefined
+    ? firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
+    : subagent.kind === 'settled'
+      ? settledTitle(subagent.event.data?.source, textOf(subagent.event.data?.content))
+      : subagentTitle(subagent.event.data?.source, Number.isFinite(round) ? round : 1)
   const flowText = flow.length > 0 ? `；流程：${flow.join(' → ')}` : ''
 
   const body = userText
