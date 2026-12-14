@@ -136,7 +136,7 @@ PRAGMA busy_timeout = 5000;     -- 锁等待 5 秒
 - **标题**（转发）统一成 `子代理：<来源标签>（第 n 轮）`（`subagentTitle()`）；（通知）统一成 `子代理通知：<summary>`（`settledTitle()`，source.summary 缺失时退正文首行）。来源标签取 `agent` / `agentName` / `name` / `from` 里的第一个非空字符串，取不到用 `source.kind`，再取不到是「未知来源」（`subagentLabel()`）。`n` 是 `state.relayedTurns`，每会话从 1 计数，只在 `finalize()` 见到转发回合时自增（`src/capture.js`）。
 - **`user_text`** 取第一条转发消息的原文，逐字保存（`extractUserText()`，`src/summarize.js:161-169`）。
 
-非转发回合的标题逻辑不变。**注意这与「子代理会话」是两件事**：`origin === 'subagent'` 的**会话**仍由 `skipsSubagent()` 整条跳过（见 2.5），而这里识别的是**主会话里**收到的转发消息。
+三种标题**统一受 40 字上限**（`TITLE_MAX_CHARS`，`src/summarize.js`）：拼好的完整标题超长即 `clip` 到 40 字加 `…`，子代理标题的前缀同样计入。非转发回合的标题逻辑不变。**注意这与「子代理会话」是两件事**：`origin === 'subagent'` 的**会话**仍由 `skipsSubagent()` 整条跳过（见 2.5），而这里识别的是**主会话里**收到的转发消息。
 
 ### 2.5 子代理、重载恢复、写失败
 

@@ -547,6 +547,8 @@ Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
 - **summary**：直接取官网该 source 自带的 `source.summary`（「One-line account of how the child ended.」），**不从正文猜**；缺失或空时退到消息首行前 40 字，再没有就是「未知」。
 - 不带轮次编号。
 
+**所有标题总长硬限 40 字**（`TITLE_MAX_CHARS`）：超长截到 40 字并加 `…`，子代理标题的前缀也计入。
+
 `user_text` 仍然是消息原文，**逐字保存**：不加前缀、不拼接、不截断。一个回合里有多条子代理消息（A 或 B）时取**第一条**。
 
 非子代理消息的标题逻辑不变：用户消息首行截 40 字，没有用户消息则是 `执行 <首个工具>` 或「未命名任务」。

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { capText, extractUserText, mergeEpisode, renderTranscript, summarizeTurn } from '../src/summarize.js'
+import { capText, extractUserText, mergeEpisode, renderTranscript, summarizeTurn, TITLE_MAX_CHARS } from '../src/summarize.js'
 
 const T0 = 1761690123456
 
@@ -150,4 +150,21 @@ test('a turn with no tools still yields the user text verbatim', () => {
   events.splice(2, 2) // drop the tool call and its result
   assert.equal(extractUserText(events), '修复 pwsh 沙箱写不了的报错')
   assert.equal(summarizeTurn(events).outcome, 'success')
+})
+// --- one hard cap on every title ------------------------------------------
+
+test('every title is capped at 40 characters, prefix included', () => {
+  assert.equal(TITLE_MAX_CHARS, 40)
+  const events = (source, text) => [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { content: [{ type: 'text', text }], source } },
+    { type: 'turn/end', data: { turn: 1, reason: 'completed' } },
+  ]
+  const longAgent = summarizeTurn(events({ kind: 'agent-message', form: 'relay', agent: 'a'.repeat(80) }, '报告'), { round: 1 })
+  assert.equal(longAgent.title.length, TITLE_MAX_CHARS)
+  assert.match(longAgent.title, /…$/,' ellipsized')
+  const longNotice = summarizeTurn(events({ kind: 'subagent-settled', form: 'notice', summary: '很'.repeat(80) }, '结束了'), { round: 1 })
+  assert.equal(longNotice.title.length, TITLE_MAX_CHARS)
+  const longPlain = summarizeTurn(events({ kind: 'user' }, '用'.repeat(80)), { round: 1 })
+  assert.ok(longPlain.title.length <= TITLE_MAX_CHARS)
 })

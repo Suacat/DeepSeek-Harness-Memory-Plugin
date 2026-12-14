@@ -33,7 +33,7 @@ cd projects\dsh-memory
 - 插件已装进 `desktop` profile，五个工具可用，配置页已验证。
 - 源码真实使用 `defineTool` 与 `Config`；18 个测试文件 230 条（block 17 / capture-source 10 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 10 / note-tool 25 / rank 6 / search 15 / source 5 / summarize 13 / tools 17 / vector 6，2026-12-14 逐文件实测）。
 - **采集**：三条结段入口（`turn/end` 主路径，`turn/start` 缓冲非空与会话销毁两条保底），一次写整段缓冲；`memory_save` 是 episode 的唯一来源，没有任何自动触发器。没有可归属内容时返回 `NO_CONTEXT` 并记 `EPISODE_EMPTY`，不建空壳 episode。
-- **采集**：默认全存，没有任何过滤——每条 `user/message` 都落成 memory。唯一的判定是「是不是子代理发来的」（`agent-message` / `form: 'relay'` → `子代理：<标签>（第 n 轮）`；`subagent-settled` → `子代理通知：<summary>`），命中的回合标题统一成 `子代理：<来源标签>（第 n 轮）`，`user_text` 仍是原文逐字。判定只读 `source`，不读正文。子代理**会话**（`origin === 'subagent'`）在 `includeSubagents=false` 时仍不进库。
+- **采集**：默认全存，没有任何过滤——每条 `user/message` 都落成 memory。唯一的判定是「是不是子代理发来的」（`agent-message` / `form: 'relay'` → `子代理：<标签>（第 n 轮）`；`subagent-settled` → `子代理通知：<summary>`），命中的回合标题统一成 `子代理：<来源标签>（第 n 轮）`，`user_text` 仍是原文逐字；标题总长硬限 40 字。判定只读 `source`，不读正文。子代理**会话**（`origin === 'subagent'`）在 `includeSubagents=false` 时仍不进库。
 - **子代理**：`memory_save` 被 `agent.ctx.tools.restrict` 藏掉、工具内再早退一层；`memory_note` 保持可见但 `write` / `append` 被 `guard` 与工具内判定两层拒掉，报 `READ_ONLY_SESSION`。
 - **结论**：只由模型在 `memory_save` 时通过 `conclusion` 参数直传，存 `episodes.conclusion`，不传就是 `NULL`；程序零抽取、零汇总，`memories` 没有结论列。`summary` 是纯过程描述（用户原话 + 流程 + 结果），用户原话重新进检索。
 - **记忆区**：文件在 `<dataDir>/memory.md`（可用 `memoryBlockPath` 改），注入由 `src/tools.js` 的 `registerBlockSection()` 注册独立的系统提示段 `tool:memory-block`；该段 `text` 是回调，每次组装都现读文件并 `clampBlock`，外部编辑器改完下一步就生效、没有缓存。这条由 `test/note-tool.test.mjs` 用真 `SystemPrompt.assemble()` 守着。

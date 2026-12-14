@@ -15,6 +15,9 @@ export function fmtTime(ms) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** Hard cap on a memory title, in characters; a subagent title's prefix counts too. */
+export const TITLE_MAX_CHARS = 40
+
 export function clip(text, max) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim()
   return s.length <= max ? s : `${s.slice(0, Math.max(0, max - 1))}…`
@@ -227,11 +230,16 @@ export function summarizeTurn(events, { round = 1 } = {}) {
 
   const firstLine = clip(userText.split('\n').find((line) => line.trim()) ?? '', 40)
   const subagent = firstSubagentMessage(events)
-  const title = subagent === undefined
-    ? firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
-    : subagent.kind === 'settled'
-      ? settledTitle(subagent.event.data?.source, textOf(subagent.event.data?.content))
-      : subagentTitle(subagent.event.data?.source, Number.isFinite(round) ? round : 1)
+  // One hard cap for every title: 40 characters, ellipsized when longer. The
+  // prefix of a subagent title counts against it like any other character.
+  const title = clip(
+    subagent === undefined
+      ? firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
+      : subagent.kind === 'settled'
+        ? settledTitle(subagent.event.data?.source, textOf(subagent.event.data?.content))
+        : subagentTitle(subagent.event.data?.source, Number.isFinite(round) ? round : 1),
+    TITLE_MAX_CHARS,
+  )
   const flowText = flow.length > 0 ? `；流程：${flow.join(' → ')}` : ''
 
   const body = userText
