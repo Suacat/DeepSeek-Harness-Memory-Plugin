@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是**设计源**：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 代码现状（数据模型、DDL、采集、检索、淘汰、系统提示与记忆区、日志、迁移与版本守卫、测试基线、已知限制）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **18 文件 230 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **18 文件 236 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -228,7 +228,7 @@
   scripts/migrate-v2.mjs  迁移脚本（v1 → v2，改 trigger CHECK + 加 episodes.conclusion，人工确认后执行）
   scripts/migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列）
   scripts/migrate-v4.mjs  迁移脚本（v3 → v4，memories.summary 改名 user_text，默认 dry-run，--apply 才写）
-  test/*.test.mjs       18 个测试文件、230 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       18 个测试文件、236 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -418,9 +418,9 @@ cd projects\dsh-memory
 
 ### 5.1 跑测试
 
-17 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
+18 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（2026-12-14 逐文件实测，合计 230）：block 17 / capture-source 10 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 10 / note-tool 25 / rank 6 / search 15 / source 5 / summarize 13 / tools 17 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（2026-12-14 逐文件实测，合计 236）：block 17 / capture-source 12 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 10 / note-tool 25 / rank 6 / search 15 / source 8 / summarize 14 / tools 17 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 

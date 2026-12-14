@@ -1,7 +1,7 @@
 # dsh-memory 实现细节
 
 > 本文件只描述**代码现在的行为**，按当前源码逐条核对；`文件:行` 为当前行号，核不准的只写文件名。
-> 设计源是 [README](../README.md)，状态与下一步看 [GUIDE](../GUIDE.md)。最后核对：2026-12-14（18 文件 230 条测试全绿）。
+> 设计源是 [README](../README.md)，状态与下一步看 [GUIDE](../GUIDE.md)。最后核对：2026-12-14（18 文件 236 条测试全绿）。
 
 ---
 
@@ -354,7 +354,7 @@ planned = min(n, eligible)         // eligible = 命中 at <= cutoff 的行数
 
 **跑法**：逐文件跑（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 的 `scripts.test` 就是 `node --test test/`，在本机不可用。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败。
 
-**18 个文件 / 230 条，2026-12-14 逐文件实测全绿**（block 17 / capture-source 10 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 10 / note-tool 25 / rank 6 / search 15 / source 5 / summarize 13 / tools 17 / vector 6）。无 `describe`、无 `skip`、无 `only`。
+**18 个文件 / 236 条，2026-12-14 逐文件实测全绿**（block 17 / capture-source 12 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 10 / note-tool 25 / rank 6 / search 15 / source 8 / summarize 14 / tools 17 / vector 6）。无 `describe`、无 `skip`、无 `only`。
 
 | 文件 | 覆盖什么 |
 |---|---|
