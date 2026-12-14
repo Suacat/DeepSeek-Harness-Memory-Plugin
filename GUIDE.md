@@ -48,7 +48,7 @@ cd projects\dsh-memory
 3. **副本不会自动同步**：本目录改动不影响运行版；要更新运行版时，显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。验证：`Get-FileHash` 比对两处 `index.js` 一致，再重载。
 4. **工作副本与运行版可能不一致**：运行版是工作区外文件，同步与否以实测为准；需要确认时对比两处 `src\`、`index.js` 的文件哈希，不要假定一致。验证：哈希一致，或把差异列出来。
 5. **运行版可能落后于工作副本**：工作副本改了代码、运行版没同步时，运行中的插件仍是旧行为；按第 3 条同步后重载。验证：重载后宿主日志的 `ready` 横幅与 `memory_stats` 字段与工作副本一致。
-6. **`memory_note` 现在用 `guard` + 工具内判定，不用 `restrict`**：这是刻意的（`restrict` 按工具名屏蔽，会连 `read` 一起没掉），`src/note-tool.js` 的注释里写着这种写法表达不了「能读不能写」。没有要改成 `restrict` 的需求，保持现状。验证：子代理调 `write` 得到 `READ_ONLY_SESSION`、调 `read` 正常。
+6. **`memory_note` 用 `guard` + 工具内判定，不用 `restrict`**：`restrict` 按工具名整条屏蔽，会让子代理连 `read` 也没有，表达不了「能读不能写」（`src/note-tool.js` 头部注释写明了这一点）。保持现状。验证：子代理调 `write` 得 `READ_ONLY_SESSION`、调 `read` 正常。
 7. **打包集合没有按官方推荐集合核对**：`package.json` 的 `files` 是自己的白名单，含 `package.json` 是 npm 强制。要不要严格对齐官方推荐，尚未决定；先核一次实际打包内容。验证：`npm pack --dry-run` 的文件清单与预期一致。
 8. **真实 Host 上只验过激活与配置页，没验过资源释放**：`ctx.on` / `ctx.tools.register` 随插件卸载回收，`Capture` 的状态由 `index.js` 的 `ctx.effect` 手动清；禁用再启用插件后有没有残留状态、方案段有没有重复注册，都没实测。验证：`set_plugin false → true` 后 `memory_stats.entries` 只反映库里的行，系统提示里 `tool:memory-block` 只出现一次。
 9. **日志拿不到「按请求串链路」**：没有 `requestId`，只能按 `session_id` 后 6 位短标签串会话。验证：同一请求的多条记录能按 `session_id` + `ts` 排成一串，但区分不了同一会话里并发交错的两条请求。
