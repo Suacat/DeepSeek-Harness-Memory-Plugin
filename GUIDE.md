@@ -1,6 +1,6 @@
 # dsh-memory
 
-> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **17 文件 229 条**（2026-12-14 逐文件实测全绿）。**代码全部就绪**：五个工具可用（`memory_save` / `memory_recall` / `memory_open` / `memory_stats` / `memory_note`）；episode 唯一来源是 `memory_save`，没有自动触发器；库结构 `user_version = 4`，`Store` 会拒绝老库；结构化文件日志 + 错误码 + 按天轮转；六类机器注入的回合整回合不入库；子代理看不到 `memory_save`、只能读记忆区；记忆区由 `tool:memory-block` 段每步注入。**运行版与运行库尚待同步/迁移**，见下方「还差什么」。
+> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **17 文件 230 条**（2026-12-14 逐文件实测全绿）。**代码全部就绪**：五个工具可用（`memory_save` / `memory_recall` / `memory_open` / `memory_stats` / `memory_note`）；episode 唯一来源是 `memory_save`，没有自动触发器；库结构 `user_version = 4`，`Store` 会拒绝老库；结构化文件日志 + 错误码 + 按天轮转；按 `source.kind` 判定的机器注入回合整回合不入库；子代理看不到 `memory_save`、只能读记忆区；记忆区由 `tool:memory-block` 段每步注入。**运行版与运行库尚待同步/迁移**，见下方「还差什么」。
 > 一句话：本地记忆库插件。把每段对话落成 memory，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰；另有一块人可手改的记忆区 `memory.md`。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的那个。
 
@@ -26,14 +26,14 @@ cd projects\dsh-memory
 & $node test\rank.test.mjs                                    # 单文件；16 个文件逐个跑
 ```
 
-> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），229 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
+> 别用 `node --test test\`：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM），230 条是逐文件跑出来的。`package.json` 里的 `scripts.test` 就是 `node --test test/`，在本机不可用。
 
 ## 现在到哪一步
 
 - 插件已装进 `desktop` profile，五个工具可用，配置页已验证。
-- 源码真实使用 `defineTool` 与 `Config`；17 个测试文件 229 条（block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6，2026-12-14 逐文件实测）。
+- 源码真实使用 `defineTool` 与 `Config`；17 个测试文件 230 条（block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6，2026-12-14 逐文件实测）。
 - **采集**：三条结段入口（`turn/end` 主路径，`turn/start` 缓冲非空与会话销毁两条保底），一次写整段缓冲；`memory_save` 是 episode 的唯一来源，没有任何自动触发器。没有可归属内容时返回 `NO_CONTEXT` 并记 `EPISODE_EMPTY`，不建空壳 episode。
-- **采集过滤**：六类机器注入（子代理通知 / 时间采样 / checkpoint / plan 切换 / goal_round / 定时提醒）整回合不入库，实测命中 167/167、误伤 0/602；开关 `filterSystemInjection` 默认开，配置页可关。
+- **采集过滤**：判据是 `user/message` 的 `source.kind`——真人 kind 只有 `user` / `retry`，其余（含 `subagent`、`time-context`、`schedule`、未来新增的 kind、以及 `source` 缺失）一律算注入，整回合只有注入时不入库；不按文本匹配，所以真人贴一段像系统通知的话不会被误杀。开关 `filterSystemInjection` 默认开，配置页可关。
 - **子代理**：`memory_save` 被 `agent.ctx.tools.restrict` 藏掉、工具内再早退一层；`memory_note` 保持可见但 `write` / `append` 被 `guard` 与工具内判定两层拒掉，报 `READ_ONLY_SESSION`。
 - **结论**：只由模型在 `memory_save` 时通过 `conclusion` 参数直传，存 `episodes.conclusion`，不传就是 `NULL`；程序零抽取、零汇总，`memories` 没有结论列。`summary` 是纯过程描述（用户原话 + 流程 + 结果），用户原话重新进检索。
 - **记忆区**：文件在 `<dataDir>/memory.md`（可用 `memoryBlockPath` 改），注入由 `src/tools.js` 的 `registerBlockSection()` 注册独立的系统提示段 `tool:memory-block`；该段 `text` 是回调，每次组装都现读文件并 `clampBlock`，外部编辑器改完下一步就生效、没有缓存。这条由 `test/note-tool.test.mjs` 用真 `SystemPrompt.assemble()` 守着。
@@ -76,7 +76,7 @@ cd projects\dsh-memory
 & $node test\modules.test.mjs
 ```
 
-> 17 个测试文件逐个跑，退出码都应为 0，合计 229 条（`capture.test.mjs` 的 stderr 里出现 `disk full` 是故意模拟）。**别用 `node --test`**（沙箱下 EPERM）。
+> 17 个测试文件逐个跑，退出码都应为 0，合计 230 条（`capture.test.mjs` 的 stderr 里出现 `disk full` 是故意模拟）。**别用 `node --test`**（沙箱下 EPERM）。
 
 清单：
 
@@ -116,11 +116,11 @@ cd projects\dsh-memory
 ├── src\                17 个模块（schema.js：Config 定义；config.js：DEFAULTS 与夹紧；db.js：SQLite 与版本守卫；
 │                       evict.js：α 淘汰写入门；search.js / rank.js / vector.js：混合检索；
 │                       log.js：结构化日志、错误码表、按天轮转；journal.js：原文归档；
-│                       filter.js：六类系统注入前缀与整回合判定；summarize.js：规则摘要与转录；
+│                       filter.js：按 source.kind 判注入与整回合判定；summarize.js：规则摘要与转录；
 │                       capture.js：事件缓冲、结段、episode；ids.js：id 生成；
 │                       block.js：记忆区读写（码点计数、原子写、截断）；note-tool.js：memory_note；
 │                       prompt.js：系统提示词文本；tools.js：五个工具注册与三段系统提示）
-├── test\               17 个测试文件，229 条用例（逐文件跑）
+├── test\               17 个测试文件，230 条用例（逐文件跑）
 ├── scripts\
 │   ├── migrate-v2.mjs  迁移脚本（v1 → v2，改 trigger CHECK + 加 episodes.conclusion，支持 --dry-run）
 │   ├── migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列 + 清空 episodes.conclusion）

@@ -119,7 +119,13 @@ export const ERROR_CODES = {
   },
 }
 
-/** Stable codes for non-fatal warnings/info states that also need routing. */
+/**
+ * Stable codes for non-fatal warnings/info states that also need routing.
+ *
+ * `filtered_turn` fires when a whole turn's user messages all carry a harness
+ * `source.kind`; the record carries `rule` (`source:<kind>`) and
+ * `source_kind`, plus `user_messages`. The kind, not the text, is what decided.
+ */
 export const STATE_CODES = {
   CAPACITY_CHANGED: 'capacity_changed',
   REINDEXED: 'reindexed',

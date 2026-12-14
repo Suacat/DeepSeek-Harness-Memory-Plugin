@@ -194,19 +194,21 @@ export class Capture {
       return
     }
 
-    // A: drop turns whose every user message is a system injection. The buffer
-    // advances either way, so the next turn still sees a clean slate.
+    // Drop turns whose every user message came from the harness rather than a
+    // person. The verdict comes from `source.kind` (see src/filter.js), never
+    // from the message text. The buffer advances either way, so the next turn
+    // still sees a clean slate.
     if (this.config.filterSystemInjection !== false) {
       const verdict = classifyTurn(events)
       if (verdict.filtered) {
         this.logger?.info('filtered_turn', {
-          message: '跳过机器注入回合（整回合没有真实用户消息）',
+          message: '跳过机器注入回合（整回合没有真人消息）',
           sessionId: state.id,
           turn,
           project: state.project,
           data: {
             rule: verdict.rule,
-            label: verdict.label,
+            source_kind: verdict.label,
             user_messages: verdict.userMessages,
           },
         })

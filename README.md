@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是**设计源**：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 代码现状（数据模型、DDL、采集、检索、淘汰、系统提示与记忆区、日志、迁移与版本守卫、测试基线、已知限制）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **17 文件 229 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **17 文件 230 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -228,7 +228,7 @@
   scripts/migrate-v2.mjs  迁移脚本（v1 → v2，改 trigger CHECK + 加 episodes.conclusion，人工确认后执行）
   scripts/migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列）
   scripts/migrate-v4.mjs  迁移脚本（v3 → v4，memories.summary 改名 user_text，默认 dry-run，--apply 才写）
-  test/*.test.mjs       17 个测试文件、229 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       17 个测试文件、230 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -421,7 +421,7 @@ cd projects\dsh-memory
 
 17 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（2026-12-14 逐文件实测，合计 229）：block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（2026-12-14 逐文件实测，合计 230）：block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 17 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -513,31 +513,33 @@ Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
 
 ## 9. 采集过滤
 
-DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话（子代理完成通知、每步时间采样、checkpoint 摘要、plan 模式切换、goal 轮次、定时提醒批次）。这些回合被当成记忆写进去就只是噪声——实测 741 条里 167 条（22.5%）。
+DSH 会把若干种机器生成的内容当成普通 `user/message` 送进对话（子代理通知、每步时间采样、checkpoint 摘要、plan 模式切换、goal 轮次、定时提醒等）。这些回合被当成记忆写进去就只是噪声。
 
-### 9.1 六类前缀（从真实库提取，不是拍脑袋写的）
+### 9.1 判据是 `source.kind`，不是消息正文
 
-前缀取自 `tmp\db\engram.db` 的实测快照（769 memories，2026-12-13；该副本已于 2026-12-14 清理）：先把噪声按首行聚类，再逐类确认「这就是它每一行的首行」。
+官方文档（`reference/subsystems/session`）写明：`user/message` 的 `content` 是原样投影的，**区分来源靠 `source`**。`MessageSource` 是 merge-extensible sum type（`@deepseek-ai/dsh-llm` 的 `MessageSourceMap`），**没有固定全集**，各生产者自己声明 kind。
 
-| # | 前缀（**区分大小写，匹配首行开头**） | 类别 | 命中条数 |
-|---|---|---|---|
-| 1 | `Background subagent` | 子代理完成/停摆通知 | 132 |
-| 2 | `Time sampled while preparing turn` | 每步时间采样注入 | 8 |
-| 3 | `This is an automatically generated checkpoint` | checkpoint 摘要 | 8 |
-| 4 | `The user switched this session` | plan 模式切换（进入 **和** 退出两种措辞都覆盖） | 9 |
-| 5 | `<goal_round>` | goal 轮次注入 | 6 |
-| 6 | `[SCHEDULE REMINDER BATCH]` | 定时提醒批次 | 4 |
-| | | **合计** | **167** |
+所以判据是**真人 kind 的白名单**（`src/filter.js` 的 `HUMAN_SOURCE_KINDS`）：
+
+| `source.kind` | 判定 |
+|---|---|
+| `user` / `retry` | **真人**，照常入库 |
+| 其它任何 kind | **注入**，整回合判定时跳过 |
+
+「其它任何 kind」既包括运行版里实测存在的 `subagent` / `time-context` / `runtime-context` / `plan-mode` / `schedule` / `tool-goal` / `latest-reminder` / `repeat-tool-reminder` / `todo-reminder` / `timeline-priority` / `agent-message` / `action-cards` / `user-question-reply` / `user-approval` / `tool-registry` / `ptc-mode`，也包括**将来新增、这个版本还不认识的 kind**。`source` 缺失或 `kind` 缺失同样按注入处理——默认拒绝，新生产者不会因为没人登记就漏进库里。
+
+**不再用任何文本匹配**。原因有二：机器注入的文本是模型生成的，不是百分百固定的，严格前缀匹配会漏；反过来，真人把一段长得像系统通知的文本贴进来时，按文本匹配会**误杀**。现在同样一句话，只要 `source.kind` 是 `user`，就照常入库。
+
+> **子代理通知没有特例**：`subagent` 只是一个普通的不在白名单里的 kind，按上面的规则落进「注入」。代码里没有为它写的分支，文档里也不把它当保留来源。
 
 ### 9.2 什么情况才跳过
 
-**整回合**的每条 `user/message` 都是注入才跳过；只要有一条是真话，整个回合照常落库（保住上下文）。另外两条保护：
+**整回合**的每条 `user/message` 都是注入才跳过；只要有一条是真人消息，整个回合照常落库（保住上下文）。另有两条既有例外：
 
-- **`source.kind` 必须不是别的来源**：`plugin` / `system-prompt` / `ptc-mode` / `test` 这些来源的消息即使文本长得一样，也不算用户说的。
 - **带非文本内容块的**（图片、文件）一律当真话，不跳过。
-- 前缀只认**首行开头**：用户在正文里引用「Background subagent …」不会被误伤。
+- **没有任何文本的**消息不算注入（本来也没有内容可存）。
 
-跳过的回合**不进 memory、不进 episode**，但日志里有一条 `filtered_turn`（info），带 `rule`/`label`/`turn`/`user_messages`。缓冲照常推进，下一回合不受影响。
+跳过的回合**不进 memory、不进 episode**，但日志里有一条 `filtered_turn`（info），带 `rule`（形如 `source:<kind>`）、`source_kind`、`turn`、`user_messages`。缓冲照常推进，下一回合不受影响。
 
 ### 9.3 怎么关
 
@@ -551,9 +553,11 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 改完要 `set_plugin false → true` 重载（§4.3）。
 
-### 9.4 实测效果
+### 9.4 旧量测与现在的判据
 
-用真实库快照回放（`tmp\a-verify\` 副本，已于 2026-12-14 清理）：167 条噪声**全部命中**（167/167），602 条真实回合**误伤 0**。详见 [IMPLEMENTATION 二](docs/IMPLEMENTATION.md)。
+`tmp\a-verify\` 副本上的 167/167 命中、0/602 误伤是**旧前缀法**的实测，已经不代表现在的判据，不要拿它当本节的依据。按 `source.kind` 判定后，命中与误伤取决于 DSH 给每条 `user/message` 打什么 kind，而不是文本形态；这一版**没有**重跑真实库回放。
+
+已知的覆盖关系：旧前缀法认的那批文本在运行版里分别来自 `subagent`、`time-context`、`runtime-context`（checkpoint 摘要）、`plan-mode`、`tool-goal`（goal 轮次）、`schedule` 这些 kind，它们都不在 `HUMAN_SOURCE_KINDS` 里，照样会被过滤；而「正文长得像就过滤」这条路径已经没有代码了。
 
 ---
 
