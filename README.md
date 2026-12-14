@@ -1,7 +1,7 @@
 # dsh-memory · 了解这个项目
 
-> 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是完整那份：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
-> 机制细节（数据模型、DDL、采集、检索、淘汰、journal 与日志的文件格式）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
+> 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是**设计源**：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
+> 代码现状（数据模型、DDL、采集、检索、淘汰、系统提示与记忆区、日志、迁移与版本守卫、测试基线、已知限制）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
 > 版本：1.0.0 · 已安装于 `desktop` profile；单测 **16 文件 211 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
@@ -11,46 +11,48 @@
 
 ## 1. 操作清单
 
-模型可见的工具共 4 个，全部注册在 Host 全局层（`src/tools.js:31/126/187/229`，由 `index.js:120` 的 `registerTools()` 统一挂载）：
+模型可见的工具共 5 个，全部注册在 Host 全局层（`src/tools.js` 的 `registerTools()`，由 `index.js:182` 挂载）：
 
 | 工具 | 作用 | 写库 | 会触发 α 淘汰 | 幂等 |
 |---|---|---|---|---|
 | `memory_save` | 记录刚完成的任务（成功或失败） | ✅ 写 1 条 `episodes` | ✅ 走写入门 | 否（每调用一次一条） |
 | `memory_recall` | 检索记忆，**先返回摘要**（episodes），不够再补 memories | ✅ 只更新被返回卡片的 `hits` / `last_hit_at` | ❌ | — |
 | `memory_open` | 按 id 取回原文 | ✅ 只更新 `hits` / `last_hit_at` | ❌ | — |
-| `memory_stats` | 只读查看容量、计数器、淘汰状态 | ❌ | ❌ | — |
+| `memory_stats` | 只读查看容量、计数器、淘汰状态、恢复与错误 | ❌ | ❌ | — |
+| `memory_note` | 读写**记忆区** `memory.md`（read / write / append） | ❌（写的是文件，不是库） | ❌ | `read` 幂等；`write` 整体覆盖 |
 
 除模型显式调用外，还有**自动写入**（不需要模型调用，`src/capture.js`）：
 
 | 触发 | 写入 | 代码 |
 |---|---|---|
-| 回合结束（`turn/end`） | 1 条 `memories`（原文 + 规则摘要） | `src/capture.js:124-126` |
-| 回合开始且缓冲区非空（`turn/start`）——**中断/重载保底** | 同上 | `src/capture.js:116` |
-| 会话销毁（`session/disposed`）——**中断/重载保底** | 先补写进行中的回合，再结段 | `src/capture.js:149` |
+| 回合结束（`turn/end`） | 1 条 `memories`（规则摘要 + 原文） | `src/capture.js:145-152` |
+| 回合开始且缓冲区非空（`turn/start`）——**中断/重载保底** | 同上 | `src/capture.js:138` |
+| 会话销毁（`session/disposed`）——**中断/重载保底** | 先补写进行中的回合，再结段 | `src/capture.js:161-171` |
 
 **自动写入只落 `memories`，不建 episode。episode 的唯一来源是 `memory_save`（`trigger=explicit_save`）；没有任何自动触发器。**
-`idle_1h`（空闲 1 小时自动总结）与 `session_end`（会话销毁自动结段）已在 C 组移除；`context_pressure`（上下文占用超阈值）与 `max_tokens`（回合以输出上限结束）在 A3 移除——这两个原本就在 `finalize()` 清空缓冲后才找「未被覆盖的 memory」，本轮刚落的那条永远不在候选里，实际产不出 episode。库里已有的历史行不动（见 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) §II3 与迁移脚本 `scripts/migrate-v2.mjs`）。
+三条结段入口都只写 `memories`：`turn/end` 是主路径，`turn/start`（缓冲非空）与 `session/disposed` 是保底。历史上那种「机器触发自动建 episode」的路径一条都不剩——`turn/end` 落 memory 之后不存在任何再去建 episode 的代码。库里已有的历史行不动，见 [IMPLEMENTATION 二](docs/IMPLEMENTATION.md)。
 
 > **「中断/重载保底」是正式设计，不是 bug。** 结段（把缓冲里的回合落成 memory）有三条入口：正常路径是 `turn/end`；另外两条是保底——`turn/start` 到达时若缓冲非空（说明上一回合没收到 `turn/end`：中断、崩溃、进程被杀），以及 `session/disposed`。这样「半截回合」也能落盘，重载后不会凭空丢一段。
 >
-> **设计对照**（原文见项目最初的 `OPERATIONS.md` §1「自动写入」表）：原文只写了「每个回合结束（`turn/end`）1 条 memories」一条入口 → **设计追认**：`turn/start` 与 `dispose` 同样是正式入口，定位为「中断/重载保底」。
+>
+> **一次写入 ≠ 一个回合**：写的是当时缓冲里的全部事件，所以一次写入可能覆盖不足一个回合，也可能覆盖多个回合（中间缺 `turn/end` 时）。
 
 **没有删除/修改接口**：工具面没有 `memory_delete` / `memory_update` / `memory_clear`。
 
-> α 淘汰（写入门）只处理 `evictGraceDays`（默认 7 天）**之外**的条目：保护期内的 episode/memory 既不回收原文，也不删行。候选排序 `hits ASC, at ASC, id ASC`。首次写入只做初始化、不淘汰任何东西。详见 [IMPLEMENTATION §IV](docs/IMPLEMENTATION.md)。
+> α 淘汰（写入门）只处理 `evictGraceDays`（默认 7 天）**之外**的条目：保护期内的 episode/memory 既不回收原文，也不删行。候选排序 `hits ASC, at ASC, id ASC`。首次写入只做初始化、不淘汰任何东西。详见 [IMPLEMENTATION 四](docs/IMPLEMENTATION.md)。
 
-### 子代理：两层限制（J1）
+### 子代理：两层限制
 
 子代理**不许写记忆**，用两层拦住：
 
 | 层 | 在哪 | 效果 |
 |---|---|---|
 | ① 工具不可见 | `index.js` 的 `agent/created` 监听里，对 `origin === 'subagent'` 的 agent 调 `agent.ctx.tools.restrict({ deny: ['memory_save'] })` | 子代理的模型**根本看不到** `memory_save`，连尝试的机会都没有 |
-| ② 工具内早退 | `src/tools.js:77-87` 的 `capture.skipsSubagent(session)` 分支 | 即便层①没挂上（宿主旧版本、或拿不到 `agent.ctx`），调用也会被挡下并返回 `{ok:true, skipped:true, reason:'subagent'}` |
+| ② 工具内早退 | `src/tools.js:209-219` 的 `capture.skipsSubagent(session)` 分支 | 即便层①没挂上（宿主旧版本、或拿不到 `agent.ctx`），调用也会被挡下并返回 `{ok:true, skipped:true, reason:'subagent'}` |
 
 **`restrict` 必须用 `agent.ctx`**：挂在插件全局 `ctx` 上会直接抛「a context-global restriction would mask every agent」——那是异常不是警告。层②是兜底，层①挂了会在日志里记 `subagent_tools_restricted`，没挂会记 `SUBAGENT_RESTRICT_SKIPPED`（降级不抛错）。
 
-> 这里**不看** `includeSubagents`：那个开关管的是「子代理的回合要不要被采集」，不是「子代理能不能建 episode」。详见 [IMPLEMENTATION §IX](docs/IMPLEMENTATION.md)。
+> 这里**不看** `includeSubagents`：那个开关管的是「子代理的回合要不要被采集」，不是「子代理能不能建 episode」。详见 [IMPLEMENTATION 五](docs/IMPLEMENTATION.md)。
 
 ---
 
@@ -69,16 +71,17 @@
 | `title` | string | | 标题（≤60 字）；缺省取 `action` 前 40 字，再空则「未命名任务」 |
 | `steps` | string[] | | 操作流程，按发生顺序；空串与非字符串会被过滤 |
 | `note` | string | | 结果补充：失败原因、遗留问题、下一步 |
+| `conclusion` | string | | **产出了什么**（≤200 字）：提交号、改了哪些文件、跑通的命令、失败原因。写结果不写过程（过程在 `steps`）。**没传 / 空串 / 纯空白 → `NULL`** |
 | `tags` | string[] | | 标签，如工具名/子系统名；空串与非字符串会被过滤 |
 | `detail` | string | | 需要原样保留的长内容（关键报错、命令输出、决策理由）；不传则用本回合对话原文 |
 
-参数定义：`src/tools.js:36-72`。
+参数定义：`src/tools.js:153-273`。
 
 **返回**
 
 | 字段 | 说明 |
 |---|---|
-| `ok` | 恒为 `true`；失败会抛错而不是返回 false |
+| `ok` | `true` 表示写成功；`false` 表示没写成（见下方 `code`）。**`ok:false` 是合法返回，不是只有抛错这一种失败** |
 | `skipped` | **只在跳过时出现**：子代理且 `includeSubagents=false` 时为 `true` |
 | `reason` | 同上的 `skipped` 伴生字段，值为 `subagent` |
 | `episodeId` | 新建的「总结触发」行 id（`ep_` 前缀）；跳过或没内容时为 `null` |
@@ -87,18 +90,18 @@
 | `code` | **只在没写成时出现**：`NO_CONTEXT`（会话里没有可归属的已落盘记录，也没有进行中的回合）或 `EPISODE_WRITE_FAILED`（写库失败，详情见日志）。此时 `ok:false`，不抛错 |
 | `message` | 与 `code` 配套的人话说明 |
 
-返回结构：`src/tools.js:117-122`（正常）、`:79-86`（跳过）。
+返回结构：`src/tools.js:266-271`（正常）、`:210-218`（跳过）、`:252-264`（失败）。
 
 **行为**
 
-1. 把本会话中尚未被任何 episode 覆盖的 `memories` 归拢为本段的「范围」（`src/capture.js:393`）；
-2. **先**把这些原文按时间戳追加进 `journal/YYYY-MM-DD.md`，再建 episode（`:398` 早于 `:400`）；
+1. 把本会话中尚未被任何 episode 覆盖的 `memories` 归拢为本段的「范围」（`src/capture.js:349-350`）；
+2. **先**把这些原文按时间戳追加进 `journal/YYYY-MM-DD.md`，再建 episode（`:369` 早于 `:371`）；
 3. 写 1 条 `episodes`（`trigger='explicit_save'`），并建立 `episode_memory` 关联；
-4. 若传了 `detail`，它会追加到**本回合**那条 memory 的原文末尾（标记 `## 补充说明（memory_save）`，`:262`）；
-5. 本回合结束时，那条 memory 会自动关联到本回合内创建的所有 episode（`:305`、`:321-325`）；
-6. 子代理且 `includeSubagents=false` 时直接返回 `{ok:true, skipped:true, reason:"subagent"}`，**不写任何行**，不执行 1–5（`src/tools.js:77-87`）。
+4. 若传了 `detail`，它会追加到**本回合**那条 memory 的原文末尾（标记 `## 补充说明（memory_save）`，`:222`）；
+5. 本回合结束时，那条 memory 会自动关联到本回合内创建的所有 episode（`src/capture.js:286-290`）；
+6. 子代理时直接返回 `{ok:true, skipped:true, reason:"subagent"}`，**不写任何行**，不执行 1–5（`src/tools.js:209-219`；`includeSubagents=true` 也一样，那个开关只管采集）。
 
-> **没有内容就不建 episode（J2/J3）**：`saveExplicit()` 在「没有可归属的已落盘记忆」**并且**「缓冲里也没有进行中的回合」时拒绝，返回 `reason: 'NO_CONTEXT'`；工具层据此返回 `{ok:false, code:'NO_CONTEXT'}`，并记一条 `EPISODE_EMPTY` 告警。
+> **没有内容就不建 episode**：`saveExplicit()` 在「没有可归属的已落盘记忆」**并且**「缓冲里也没有进行中的回合」时拒绝，返回 `reason: 'NO_CONTEXT'`；工具层据此返回 `{ok:false, code:'NO_CONTEXT'}`，并记一条 `EPISODE_EMPTY` 告警。
 > 只看「有没有成员」，**不看原文是否还在**——原文被空间策略回收（`content_state='trimmed'`）的 memory 仍然算成员，摘要还在就有价值。
 > 另外：**进行中的回合不算空**。当前回合要等 `turn/end` 才落盘、再回挂到本回合的 episode，所以在回合中途 `memory_save` 时 `memoryIds` 是 `[]`，但 episode 会正常创建。
 
@@ -108,7 +111,7 @@
 
 **用途**：找记忆。先搜「总结触发」条目（episodes），再用「原文+摘要」条目（memories）补足；只回摘要，要原文再用 `memory_open`。
 
-**参数**（`src/tools.js:131-151`）
+**参数**（`src/tools.js:280-300`）
 
 | 名称 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -134,19 +137,15 @@
 | `total` | `limit` 截断后、预算截断前的候选数；预算截断时可能大于 `items.length` |
 | `hint` | 提示语：无结果 / 被 token 预算截断 / 可继续 open |
 
-> **设计对照**（原文见项目最初的 `OPERATIONS.md` §2.2）：
-> - `items[].hits`：原文只写「累计召回/打开次数」，未说明截断的算不算 → **设计补全**：明确「只计返回给模型的」。
-> - `total`：原文写「本次返回的卡片数（被 `limit` 截断后）」→ **设计更正**：那是候选数而不是返回数；预算截断时 `total > items.length`。
-
-字段定义：`src/tools.js:271-285`；`total` 与 `hint`：`:174-183`。
+字段定义：`src/tools.js:422-436`；`total` 与 `hint`：`:323-333`。
 
 **行为**
 
-- 打分 = `RRF(BM25, 余弦)` × 时间衰减。词法走 JS 侧 BM25（自实现中文二元组/三元组，未用 SQLite FTS5 trigram），向量是 384 维本地哈希向量（int8）。公式与参数见 [IMPLEMENTATION §III](docs/IMPLEMENTATION.md)。
-- `limit` 是**两类合计**：episodes 先占名额，剩余给 memories；被已返回 episode 覆盖的 memories 不重复出现（`src/search.js:167-182`）。
-- `project` 过滤**会保留** `project IS NULL` 的全局记忆（`src/search.js:122`）。
-- 单次总预算 `recallTokenBudget`（默认 5200 token，按 CJK 每字 1、其它每 4 字符 1 估算，不是 BPE 计数），超出截断并在 `hint` 说明；**至少保留 1 条**，因此单条可能超过预算（`src/rank.js:97-106`）。
-- **只有真正返回的卡片**才 `hits += 1`（落盘，上限 2147483647）；被 token 预算截断掉的不计（`src/tools.js:170-172`）。卡片里的 `hits` 取自内存索引的载入时快照，不随后续召回更新（淘汰排序读库里的真实计数，所以排序不受影响）。
+- 打分 = `RRF(BM25, 余弦)` × 时间衰减。词法走 JS 侧 BM25（自实现中文二元组/三元组，未用 SQLite FTS5 trigram），向量是 384 维本地哈希向量（int8）。公式与参数见 [IMPLEMENTATION 三](docs/IMPLEMENTATION.md)。
+- `limit` 是**两类合计**：episodes 先占名额，剩余给 memories；被已返回 episode 覆盖的 memories 不重复出现（`src/search.js:192-207`）。
+- `project` 过滤**会保留** `project IS NULL` 的全局记忆（`src/search.js:147`）。
+- 单次总预算 `recallTokenBudget`（默认 5200 token，按 CJK 每字 1、其它每 4 字符 1 估算，不是 BPE 计数），超出截断并在 `hint` 说明；**至少保留 1 条**，因此单条可能超过预算（`src/rank.js:97-107`）。
+- **只有真正返回的卡片**才 `hits += 1`（落盘，上限 2147483647）；被 token 预算截断掉的不计（`src/tools.js:319-321`）。卡片里的 `hits` 取自内存索引的载入时快照，不随后续召回更新（淘汰排序读库里的真实计数，所以排序不受影响）。
 
 ---
 
@@ -154,14 +153,14 @@
 
 **用途**：按 id 取原文。传 episode id 会自动展开成它覆盖的所有 memory。
 
-**参数**（`src/tools.js:191-198`）
+**参数**（`src/tools.js:339-347`）
 
 | 名称 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `ids` | string[] | ✅ | `memory_recall` 返回的 id；`ep_` 会展开。非字符串元素被静默跳过 |
 | `maxChars` | integer | | 每条上限，默认 8000；最小 200（更小的值被抬到 200），非数字按 8000 |
 
-**返回**（`src/tools.js:287-300`）
+**返回**（`src/tools.js:438-451`）
 
 | 字段 | 说明 |
 |---|---|
@@ -173,9 +172,9 @@
 | `items[].detailState` | `full` / `trimmed`（原文已被空间策略回收）/ `never` |
 | `missing[]` | 查不到的 id（`ep_` 不存在、或 memory id 不存在） |
 
-**行为**：返回的 memory 会 `hits += 1` 并更新 `last_hit_at`（`src/tools.js:224` → `src/db.js:338-344`）；`detailState='trimmed'` 时只有摘要、没有原文，属正常淘汰结果。
+**行为**：返回的 memory 会 `hits += 1` 并更新 `last_hit_at`（`src/tools.js:373` → `src/db.js:414-420`）；`detailState='trimmed'` 时只有摘要、没有原文，属正常淘汰结果。
 
-> `body` 里的工具结果在 **capture 时**已按 400/800 字符规则截断（`src/summarize.js:126-128`），所以长工具输出从这里只能看到头尾两段。当前没有完整工具输出的读取入口。
+> `body` 里的工具结果在 **capture 时**已按 400/800 字符规则截断（`src/summarize.js:126-129`），所以长工具输出从这里只能看到头尾两段。当前没有完整工具输出的读取入口。
 
 ---
 
@@ -185,7 +184,7 @@
 
 **参数**：无（`{}`）。
 
-**返回**（`src/tools.js:243-266`）
+**返回**（`src/tools.js:392-417`）
 
 | 字段 | 说明 |
 |---|---|
@@ -204,7 +203,7 @@
 | `nextEvictCandidates` | 本次真正可能处理的条数 = `min(nextEvictCount, evictableEntries)` |
 | `recentEvictions[]` | 本次插件激活内最近 5 次淘汰审计，每条含 `ts/alpha/gAvg/cutoff/n/eligible/planned/deleted/entries` |
 | `resume[]` | 最近 3 条会话恢复诊断（全量在 `log/plugin.log`） |
-| `recentErrors[]` | **本次激活最近 5 条**错误/告警，每条含 `ts/code/event/step/impact/action/level`；只看这一项就知道坏在哪、影响什么、怎么办（§8） |
+| `recentErrors[]` | **本次激活最近 5 条**错误/告警，每条含 `ts/code/event/step/impact/action/level`；只看这一项就知道坏在哪、影响什么、怎么办（见 §8） |
 | `errorCounts` | 本次激活按 `code` 聚合的计数，如 `{"MEMORY_WRITE_FAILED": 2}`；历史全量查 `log/events-*.jsonl` |
 | `dbPath` | 数据库绝对路径 |
 
@@ -222,12 +221,11 @@
   cordis.patch.yml      - insert: [{ id: dsh-memory, name: '@local/dsh-memory' }]
   index.js              apply(ctx, config)
   client.js             浏览器配置卡片（Plugins 页，11 个 volatile 字段）
-  src/*.js              13 个模块（含 schema.js、prompt.js）
+  src/*.js              17 个模块（db.js、capture.js、search.js、log.js、block.js、note-tool.js、tools.js 等）
   locale/{en,zh}.json   Plugin Manager 里显示的名称与描述
   icon.svg              图标
-  scripts/migrate-v2.mjs  迁移脚本（v1 → v2，人工确认后执行）
- scripts/migrate-v3.mjs  迁移脚本（v2 → v3，删 memories.conclusion）
-  src/log.js            结构化文件日志（K 组：错误码表、按天轮转、14 天保留）
+  scripts/migrate-v2.mjs  迁移脚本（v1 → v2，改 trigger CHECK + 加 episodes.conclusion，人工确认后执行）
+  scripts/migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列）
   test/*.test.mjs       16 个测试文件、211 条用例（只用于本地测试，Host 不加载）
 ```
 
@@ -263,7 +261,7 @@
 2. 装好后实际代码在 `Documents\deepseek-harness-plugins\dsh-memory`，profile 只留一个 junction。
 3. 首次激活后若工具不出现，看 §6 第一行。
 
-> 历史坑（已不适用，留一句备查）：早期版本直接 `import '@deepseek-ai/dsh-tools'` 而没声明 peer，会以 `ERR_MODULE_NOT_FOUND` 失败；现在 `peerDependencies` 已声明，走 linked-root 映射。
+> 若激活时报 `ERR_MODULE_NOT_FOUND`，先看 `package.json` 的 `peerDependencies` 是否列了该包——没声明 peer 的导入不走 linked-root 映射，直接失败。
 
 ### 3.3 升级、重载与卸载
 
@@ -313,11 +311,12 @@
 
 | 库里 `user_version` | 行为 |
 |---|---|
+| 等于 3 | 正常打开，文件不动 |
 | 0（新文件） | 按当前形状建表并盖章 |
 | < 3 | **抛错**，提示先跑 `migrate-v3.mjs`，文件不动 |
 | > 3 | **抛错**，提示升级插件，文件不动 |
 
-以前只写 `user_version` 不改表，会把 v2 老库静默标成 v3。**运行库请先停插件再执行迁移**，回滚方式是用 `<dir>\backup\` 下的备份整体覆盖。
+「等于」这一支必须显式写开：先做插入、再看版本号而不处理「已是当前版本」时，插件重启到刚迁移好的库会自己把正常库拒掉。**运行库请先停插件再执行迁移**，回滚方式是用数据库同级的 `backup` 目录下的备份整体覆盖。
 
 ### 3.4 配置来源
 
@@ -340,11 +339,11 @@
 
 ### 4.1 数据目录
 
-`dataDir` 默认空串，解析顺序：设了 `DSH_HOME` → `%DSH_HOME%\engram`；没设 → `~/.dsh/engram`（`src/config.js:58-60`、`index.js:23`）。本机 `DSH_HOME` 即 `C:\Users\13456\.dsh`，数据在 `C:\Users\13456\.dsh\engram\`：`engram.db`（+ 运行期 `-wal`/`-shm`）、`journal\YYYY-MM-DD[-N].md`（内部归档，不是读取接口）、`log\maintenance.jsonl`（淘汰审计，一行一条 JSON）、`log\plugin.log`（每次激活一行）。后两个只追加、不轮转。
+`dataDir` 默认空串，解析顺序：设了 `DSH_HOME` → `%DSH_HOME%\engram`；没设 → `~/.dsh/engram`（`src/config.js:60-63`、`index.js:70`）。本机 `DSH_HOME` 即 `C:\Users\13456\.dsh`，数据在 `C:\Users\13456\.dsh\engram\`：`engram.db`（+ 运行期 `-wal`/`-shm`）、`journal\YYYY-MM-DD[-N].md`（内部归档，不是读取接口）、`log\maintenance.jsonl`（淘汰审计，一行一条 JSON）、`log\plugin.log`（每次激活一行）、`memory.md`（记忆区）、`log\events-YYYY-MM-DD.jsonl`（结构化日志，按天轮转、保留 14 天）。`maintenance.jsonl` 与 `plugin.log` 只追加、不轮转。
 
-> **设计对照**（原文见项目最初的 `OPERATIONS.md` §5 配置表）：原文把 `dataDir` 的默认值直接写成 `~/.dsh/engram` → 已过时。真实默认是**空串**，由 `defaultDataDir()` 现算：优先 `DSH_HOME`，其次 `~/.dsh`，再拼 `engram`。本机两者结果相同，但设了 `DSH_HOME` 的机器上路径会变。
+`dataDir` 默认是**空串**，`defaultDataDir()` 现算：优先 `DSH_HOME`，其次 `~/.dsh`，再拼 `engram`。本机 `DSH_HOME` 已设，所以两种算法结果相同；设了 `DSH_HOME` 的机器上一律走它。
 
-表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION §I](docs/IMPLEMENTATION.md)。
+表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION 一](docs/IMPLEMENTATION.md)。
 
 ### 4.2 配置项（14 个）
 
@@ -367,20 +366,17 @@
 
 默认值原文 `src/config.js`，夹紧规则在 `resolveConfig()`，字段定义与 volatile 标记 `src/schema.js`。
 
-> **未知键静默忽略**：配置里留着已作废的键（如 `gapMinutes`、`pressureRatio`）不报错，`resolveConfig()` 直接不认它——与 `gapMinutes` 同规则。`pressureRatio` 在 A3 随 `context_pressure` 触发器一起作废。
-
-> **`gapMinutes` 已废弃（需求 C6）**：它只服务于已删除的 `idle_1h` 自动总结，因此从 `DEFAULTS`、`Config`、配置页字段与 `memory_stats` 返回里一并删除。
-> 旧 profile 的 `cordis.patch.yml` 里仍写着 `gapMinutes: 60` 也**不会报错**——`resolveConfig()` 只取认识的键，未知键静默忽略；`Config` 也不再声明它。建议顺手删掉那一行。
+> **未知键静默忽略**：`resolveConfig()` 只取认识的键，profile 里留着别的键（如旧配置的 `gapMinutes: 60`）不报错、也不生效。`DEFAULTS`、`Config`、配置页字段里都没有这些键。
 
 ### 4.3 配置页与生效时机
 
-- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；12 个运行期字段是 volatile，`enabled`、`dataDir`、`memoryBlockPath` 不是（路径要在加载期解析，改它需要重载）。
-- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:52-60` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js` 的 `FIELDS`（12 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
-- `enabled` 与 `dataDir` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
+- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile（`enabled`、`dataDir`、`memoryBlockPath` 不是）（路径要在加载期解析，改它需要重载）。
+- **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:103-109` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js` 的 `FIELDS`（11 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
+- `enabled`、`dataDir`、`memoryBlockPath` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
-- 默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs:38-44` 有一条用例校验两者不漂移。
+- 默认值仍来自 `src/config.js` 的 `DEFAULTS`，`test/modules.test.mjs` 有一条用例校验两者不漂移。
 
-> **设计对照**（原文见项目最初的 `OPERATIONS.md` §5 注）：原文写「插件从 `src/schema.js` 导出 `Config`（schemastery），**Settings/Plugin Manager 可以渲染配置表单并做类型校验**」→ **设计变更**：现改为插件自带配置卡片（`client.js`）+ `settings.configure({ auto: false })` 关掉 Host 自动合成表单。`Config` 仍是字段定义与默认值的唯一来源（`DEFAULTS` 不漂移由单测守住），但渲染责任已经移到插件自己。
+> 关掉 Host 自动合成表单是刻意的：`Config` 负责字段定义、默认值与 volatile 标记，渲染交给 `client.js`。`DEFAULTS` 与 `Config` 不漂移由单测守住。
 
 ---
 
@@ -396,12 +392,12 @@
 }
 ```
 
-> `@deepseek-ai/dsh-error` 是 K 组之后才成为**运行时**依赖的：日志用它做错误分类（`HarnessError` 的 `code`），所以从 `devDependencies` 移到了 `peerDependencies`。在 K 组之前它确实没人用。
+> `@deepseek-ai/dsh-error` 是**运行时** peer：日志用它做错误分类（`HarnessError` 的 `code`）。
 
 - 插件以 `link:` 装进外部目录时，DSH 的 linked-root 解析只把 **`peerDependencies` 里列出的名字**映射到运行时安装的那一份；写成 `dependencies` 会落一份物理副本，反而不走映射。
 - **版本规则**：peer 必须覆盖当前运行时。当前运行时为 `0.3.0-rc.1`，本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`，够用；DSH 再升级后两处（运行版、工作副本）一起看，避免新运行时超出 peer 范围。
 
-> **设计对照**（原文见项目最初的 `OPERATIONS.md` §3.5）：原文写 peer 为 `"@deepseek-ai/dsh-tools": "0.2.1-rc.5"`，且「peer 版本必须**等于**运行时版本，否则兼容性预检会拒绝加载」→ 已过时，现规则是「peer 是**下界**，必须**覆盖**当前运行时」（`>=0.2.2-rc.1` 覆盖 `0.3.0-rc.1`）。别再照抄精确 pin：精确 pin 会在运行时每次升级时失效。
+> **peer 是下界，不是精确版本**：peer 必须**覆盖**当前运行时（`>=0.2.2-rc.1` 覆盖 `0.3.0-rc.1`）。别写精确 pin——那会在运行时每次升级时失效。
 - `devDependencies` 共 **20 个**包（含上面三个 peer 的本地副本），只为本地单测：测试要真实 `import` `dsh-tools`，而它的静态导入还需要 cordis、dsh-llm、dsh-scope 等。**Host 不会安装它们**，运行时导入仍走 peer 映射。
 - 当前工作副本已有 `node_modules` 与 `pnpm-lock.yaml`（后者不进 git），可直接逐文件跑测试；需要重建依赖时：
 
@@ -416,9 +412,9 @@ cd projects\dsh-memory
 
 ### 5.1 跑测试
 
-9 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
+16 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（合计 198）：block 17 / capture 20 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / modules 5 / note-tool 23 / rank 6 / search 15 / summarize 11 / tools 7 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（2026-12-14 逐文件实测，合计 211）：block 17 / capture 23 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 16 / log 16 / migrate-v3 6 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 11 / tools 12 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -428,29 +424,29 @@ cd projects\dsh-memory
 |---|---|
 | 工具不出现 | `plugin_manager { action: "list_plugins" }` 看 `include:dsh-memory` 的 `fiberPhase`；`null` 表示没激活，`set_plugin` 关开一次 |
 | `ERR_MODULE_NOT_FOUND` / 兼容性预检拒绝 | 看 `package.json` 的 `peerDependencies` 是否列了该包、版本范围是否覆盖当前运行时；**不要**改成 `dependencies` |
-| 召回为空 | 换关键词、放宽 `since`/`until`、或 `scope:"all"`；库为空时先 `memory_save`。注意无关查询会被余弦 0.12 兜底阈值判成空（[IMPLEMENTATION §III5](docs/IMPLEMENTATION.md)） |
+| 召回为空 | 换关键词、放宽 `since`/`until`、或 `scope:"all"`；库为空时先 `memory_save`。注意无关查询会被余弦 0.12 兜底阈值判成空（[IMPLEMENTATION 三](docs/IMPLEMENTATION.md)） |
 | 原文显示 `trimmed` | 空间策略已回收原文，摘要仍在（`memory_open` 的 `detailState`） |
 | 原文看起来不完整 | 工具结果在 capture 时已按 400/800 规则截断，属设计；当前没有完整输出的读取入口 |
 | 数字对不上 | 用 `memory_stats` 看 `capacity` / `capacityAtRecompute` / `alpha` / `gAvg` / `nextEvictCount` / `evictableEntries` / `protectedEntries` / `nextEvictCandidates`，再对照 `log/maintenance.jsonl`（每行含 `cutoff` / `eligible` / `planned`） |
 | 最近写入的记忆没被淘汰 | 正常：`evictGraceDays`（默认 7 天）内的条目不进候选；看 `memory_stats.evictableEntries` 是否为 0 |
 | 库体积超过 `capacityBytes` | 正常：保护期内的条目不能淘汰，全部在保护期内时本次 `planned=0`。可调小 `evictGraceDays` |
 | 改配置后行为没变 | 配置在激活时读取；`set_plugin false → true` 或重启，再用 `memory_stats` 核对 |
-| 配置页没有表单 | 该条目必须声明 volatile 字段才会出现表单（[IMPLEMENTATION §VI3](docs/IMPLEMENTATION.md)）；`enabled`/`dataDir` 不在页面上 |
+| 配置页没有表单 | 该条目必须声明 volatile 字段才会出现表单（[IMPLEMENTATION 五](docs/IMPLEMENTATION.md)）；`enabled`/`dataDir`/`memoryBlockPath` 不在页面上 |
 | 向量召回变差 | 检查 `memory_stats.embedDims` 与库内 `meta.embed_dims`；维度变更后激活日志应有 `reindexed N rows` |
-| 子代理写不进记忆 | 设计如此：`includeSubagents=false` 时子代理的 `memory_save` 返回 `skipped:true`，不写库。重载后任务被切成两段也属同类：`resume()` 通常能接上上次的回合，但重载瞬间恰有事件提交时那一小段可能缺失 |
+| 子代理写不进记忆 | 设计如此：子代理看不到 `memory_save`，即便调到也返回 `skipped:true`，不写库。重载后任务被切成两段也属同类：`resume()` 通常能接上上次的回合，但重载瞬间恰有事件提交时那一小段可能缺失 |
 | 改了 `capacityBytes`，`nextEvictCount` 还是 0 | 看 `memory_stats.capacity` 与 `capacityAtRecompute` 是否都等于新值。都对上还是 0，就是条目数不够：`nextEvictCount = floor(alpha × entries)`，要到 `1/alpha` 条才删第一条（5 MiB 约 848 条、9 MiB 约 1526 条） |
-| 审计记录里的 `entries` 跟库里总数差一两条 | 口径：审计写的是**本次写入前**的总数（[IMPLEMENTATION §IV4](docs/IMPLEMENTATION.md)） |
+| 审计记录里的 `entries` 跟库里总数差一两条 | 口径：审计写的是**本次写入前**的总数（[IMPLEMENTATION 四](docs/IMPLEMENTATION.md)） |
 
 ---
 
 ## 7. 实现要求（改这个插件必须守的）
 
-1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 与 `src/schema.js` 的 `Config`，`test/modules.test.mjs:38-44` 会拦住漂移。
-2. **volatile 与配置页同步**：能被在线调的字段加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项，否则界面上调不到。
-3. **表单不由 Host 生成**：`index.js:52-60` 已关自动合成，改配置页只改 `client.js`。
+1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 与 `src/schema.js` 的 `Config`，`test/modules.test.mjs` 会拦住漂移。
+2. **volatile 与配置页同步**：能被在线调的字段加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项（当前 11 项），否则界面上调不到。
+3. **表单不由 Host 生成**：`index.js:103-109` 已关自动合成，改配置页只改 `client.js`。
 4. **不要加 `dependencies`**：peer 之外再加依赖会落物理副本、缺映射，反而加载不了。
 5. **运行版是仓库外覆盖**：改完要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载；那里没有 git 历史，只改工作副本也不影响正在使用的记忆库。
-6. **`src/schema.js:7-9` 的注释已过时**（说 Host 会渲染 volatile 表单），改那个文件时顺手改注释。其余实现约束见 [IMPLEMENTATION §VI3](docs/IMPLEMENTATION.md)。
+6. **`src/schema.js:7-9` 的注释已过时**（说 Host 会把 volatile 字段暴露给 Plugins 页），改那个文件时顺手改注释。其余实现约束见 [IMPLEMENTATION 八](docs/IMPLEMENTATION.md) 与 [GUIDE](GUIDE.md) 的「风险 / 已知问题」。
 
 > 证据看 `records\dsh-memory\evidence\`（含 2026-12-09 代码对齐与测试重跑），决策与迁移看 `records\dsh-memory\notes\`，工作区约定与项目索引看 [WORKSPACE.md](../../WORKSPACE.md)。
 
@@ -480,7 +476,7 @@ cd projects\dsh-memory
 | `warn` | 可自愈，稍后会补上 | journal 写失败、pending 队列还有没写成功的 |
 | `info` | 正常的关键动作 | 插件激活、容量变更、淘汰执行、向量重编码 |
 
-> **为什么级别不各自分文件**：需求里「级别决定落哪」和「按天轮转」互相冲突。按天已经足够切分，再按级别拆文件会让「排查某一时刻发生了什么」必须跨几个文件按时间拼；所以统一写 `events-YYYY-MM-DD.jsonl`，**用 `level` 字段过滤**。取舍写在 [IMPLEMENTATION §VIII.2](docs/IMPLEMENTATION.md)。
+> **为什么级别不各自分文件**：「按级别分文件」和「按天轮转」放在一起会得到一堆 `events-error-YYYY-MM-DD.jsonl`，排查某一时刻发生了什么必须跨文件按时间拼。按天已经足够切分，所以统一写 `events-YYYY-MM-DD.jsonl`，**用 `level` 字段过滤**。取舍写在 [IMPLEMENTATION 六](docs/IMPLEMENTATION.md)。
 
 ### 8.3 字段
 
@@ -505,7 +501,7 @@ Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
 
 ---
 
-## 9. 采集过滤（A 组）
+## 9. 采集过滤
 
 DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话（子代理完成通知、每步时间采样、checkpoint 摘要、plan 模式切换、goal 轮次、定时提醒批次）。这些回合被当成记忆写进去就只是噪声——实测 741 条里 167 条（22.5%）。
 
@@ -547,7 +543,7 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ### 9.4 实测效果
 
-用真实库快照回放（`tmp\a-verify\` 副本，已于 2026-12-14 清理）：167 条噪声**全部命中**（167/167），602 条真实回合**误伤 0**。详见 [IMPLEMENTATION §X](docs/IMPLEMENTATION.md)。
+用真实库快照回放（`tmp\a-verify\` 副本，已于 2026-12-14 清理）：167 条噪声**全部命中**（167/167），602 条真实回合**误伤 0**。详见 [IMPLEMENTATION 二](docs/IMPLEMENTATION.md)。
 
 ---
 
@@ -559,15 +555,13 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 <用户原话前 100 字>（运行 N 条命令，修改 M 个文件）；流程：<若干步>；结果：<成功/失败/部分完成>
 ```
 
-- 总长 300 字上限（B5），超出按首尾保留截断。
+- 正文（含用户原话）总共 300 字上限，超出按首尾保留截断。
 - 没有用户原话时退化成 `执行 N 次工具调用…`。
 - 用户原话**排在最前面**：人拿自己说过的话去搜最自然，这是召回的主要入口。
 
 ### 10.1 结论不在这里，也不由程序猜
 
-以前这里有「五级证据」——从工具结果里正则抽提交号、路径、退出码。**这套逻辑已整个删除**（schema v3，需求 N3）。
-
-程序猜出来的结论有两个问题：会猜错（正则匹配到的 7 位十六进制不一定是提交号），以及和 AI 自己写的那句经常对不上。现在结论**只有一条来源**：模型调 `memory_save` 时自己写进 `conclusion` 参数，原样存到 `episodes.conclusion`。详见 §12。
+程序**不从工具结果里猜结论**。靠正则抽提交号、路径、退出码有硬伤：会猜错（7 位十六进制不一定是提交号），也会和人自己写的那句对不上。现在结论**只有一条来源**：模型调 `memory_save` 时自己写进 `conclusion` 参数，原样存到 `episodes.conclusion`。详见 §12。
 
 ### 10.2 为什么不把结论塞进 summary
 
@@ -582,11 +576,11 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 两者都存「结论」才叫重复。现在 summary 不含结论，`textOf()` 把它们拼进同一份索引文本也不会重复计数。
 
 ---
-## 11. 记忆区（L 组）
+## 11. 记忆区
 
 记忆区是一份**由人手工维护的 Markdown 文件**，位置在 `<dataDir>/memory.md`。它由独立的系统提示段 **`tool:memory-block`** 注入：该段的 `text` 是回调，**每次组装系统提示都现读一次文件**（并套用字数上限），所以每次请求都会作为系统提示的一段出现在模型面前。它不是数据库里的东西——你随手编辑它，下一步就生效，没有缓存、不用重载。
 
-注入段由 `src/tools.js` 的 `registerBlockSection()` 注册。**更正（2026-12-14）**：这句「每次请求都会出现在模型面前」在补段之前是**不成立的**——那时代码里没有这个段，`memory.md` 只会被 `memory_note` 读写，从未进入模型视野。现在由 `test/note-tool.test.mjs` 用真 `SystemPrompt.assemble()` 验证（写入后组装结果含该句；外部改写后下一次组装拿到新内容、旧内容消失）。
+注入段由 `src/tools.js` 的 `registerBlockSection()` 注册，「每步现读」由 `test/note-tool.test.mjs` 用真 `SystemPrompt.assemble()` 验证（写入后组装结果含该句；外部改写后下一次组装拿到新内容、旧内容消失）。
 
 ### 11.1 在哪、怎么改
 
@@ -619,7 +613,7 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 > **两层拦截**：① `index.js` 的 `agent/created` 监听对子代理调 `agent.ctx.tools.guard()`，在注册表层按 `arguments.action` 拒绝 `write` / `append`；② `memory_note` 工具内部再按身份早退一次（`refuseSubagentWrite()`），保证 `guard()` 不可用的宿主也写不进去。`read` 两层都放行。
 >
-> **为什么不用 `restrict`**：`tools.restrict({deny})` 是**按工具名**屏蔽的。J 组把 `memory_save` 对子代理整个藏掉，因为「子代理不该保存记忆」是全禁；记忆区是**半禁**（能读不能写），屏蔽 `memory_note` 会连 `read` 一起没掉。所以这一层放在工具内部按身份判断。详见 [IMPLEMENTATION §XIII](docs/IMPLEMENTATION.md)。
+> **为什么不用 `restrict`**：`tools.restrict({deny})` 是**按工具名**屏蔽的。`memory_save` 对子代理整个藏掉，因为「子代理不该保存记忆」是全禁；记忆区是**半禁**（能读不能写），屏蔽 `memory_note` 会连 `read` 一起没掉。所以这一层按动作判断。详见 [IMPLEMENTATION 五](docs/IMPLEMENTATION.md)。
 
 ### 11.4 写入是原子的
 
@@ -642,7 +636,7 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 ```
 模型调 memory_save({ action: "...", outcome: "success",
-                     conclusion: "提交 37b167a：删掉五级抽取，改由 conclusion 参数直传" })
+                     conclusion: "提交 37b167a：把结论改成由 memory_save 直传" })
         │
         └── 原样存进 episodes.conclusion（trim 后；不传/空串/纯空白 → NULL）
 ```
@@ -667,16 +661,10 @@ DSH 会把若干种机器生成的文本当成普通 `user/message` 送进对话
 
 `search.js` 的 `textOf()` 把 `row.conclusion ?? ''` 拼进索引文本。memory 行没有这个键，取到 `''` 被 `filter(Boolean)` 丢掉——**不需要按表分支**。
 
-### 12.5 为什么删掉了程序抽取
+### 12.5 为什么不做程序抽取
 
-旧做法是从工具结果里正则抽五级证据（提交号 / 路径 / 退出码 / 助手首句）。问题：
-
-- **会猜错**：任何 7–40 位十六进制都可能被当成提交号；
-- **和 AI 的话对不上**：同一件事两处说法不一致，检索时相互干扰；
-- 为了防重复索引，`textOf()` 里还养了一段判断（summary 已带 `结论：` 就跳过列），维护成本高。
-
-现在只留一条来源，上面三个问题一起消失。
+从工具结果里正则抽提交号 / 路径 / 退出码有三个问题：**会猜错**（任何 7–40 位十六进制都可能被当成提交号）；**和模型自己的话对不上**（同一件事两处说法，检索时互相干扰）；为了防重复索引还得在 `textOf()` 里加「summary 已带结论就跳过这一列」这类判断。只留模型直传一条来源，三个问题一起消失。
 
 ### 12.6 迁移
 
-`episodes.conclusion` 由 `scripts/migrate-v3.mjs` 保留（v1 库还要补这一列）；**所有存量 episode 的结论会被清成 `NULL`**——那些值是程序猜的，留着等于冒充模型写的。存量不回填。跑迁移的顺序见 §4.3。
+`episodes.conclusion` 这一列在 v3 迁移里保留（v1 库会被补上这一列）；**存量 episode 的结论全部清成 `NULL`**——那些值是旧程序猜的，留着等于冒充模型写的。存量不回填。迁移顺序与脚本参数见 §3.3。
