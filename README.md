@@ -423,6 +423,9 @@ cd projects\dsh-memory
 | 现象 | 原因 / 处理 |
 |---|---|
 | 工具不出现 | `plugin_manager { action: "list_plugins" }` 看 `include:dsh-memory` 的 `fiberPhase`；`null` 表示没激活，`set_plugin` 关开一次 |
+| 启动报「this database is schema vN, but this build needs v3」 | 库比 build 老：停插件，用工作副本的 `scripts/migrate-v3.mjs`（先 `--dry-run`）迁移；报「newer than this build」则是库比插件新，升级插件而不是改库 |
+| 改了配置页没生效 / 配置页没有表单 | 配置在激活时读一次，`set_plugin false → true` 或重启；表单只对声明为 volatile 的字段渲染（[IMPLEMENTATION 五](docs/IMPLEMENTATION.md)） |
+| 重载后回合被切成两段 | 插件不持久化「本回合未写完的缓冲」，重载后 `Capture.resume()` 从 `snapshotEvents()` 重放到最后一个 `turn/end`；诊断码（`no-open-turn` / `no-turn-start` / `subagent`）说明有没有接上 |
 | `ERR_MODULE_NOT_FOUND` / 兼容性预检拒绝 | 看 `package.json` 的 `peerDependencies` 是否列了该包、版本范围是否覆盖当前运行时；**不要**改成 `dependencies` |
 | 召回为空 | 换关键词、放宽 `since`/`until`、或 `scope:"all"`；库为空时先 `memory_save`。注意无关查询会被余弦 0.12 兜底阈值判成空（[IMPLEMENTATION 三](docs/IMPLEMENTATION.md)） |
 | 原文显示 `trimmed` | 空间策略已回收原文，摘要仍在（`memory_open` 的 `detailState`） |

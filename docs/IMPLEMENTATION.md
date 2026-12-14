@@ -358,3 +358,8 @@ planned = min(n, eligible)         // eligible = 命中 at <= cutoff 的行数
 8. **卡片上的 `hits` 是索引载入时的快照**：自增只落库、不回写索引，所以显示偏旧；淘汰排序读库里的真实计数，不受影响。
 9. **`episodes.trigger` 的 CHECK 仍允许三个值**：代码只写 `explicit_save`，另两个值为存量行保留，没有单独迁移去收窄。
 10. **`memory_stats` 的 `recentErrors` / `errorCounts` / `resume` 只算本次激活**：重载清零，历史看 `log/events-*.jsonl`。
+11. **不调 `memory_save` 就没有 episode**：自动链路只产 memory；想要可检索的任务摘要，必须显式保存一次。
+12. **一次写入是「一段缓冲」而不是「一个回合」**：`turn/start` 缓冲非空与 `session/disposed` 两个保底入口会把未结束的回合也落成 memory，段落边界与回合边界不总重合。
+13. **只检索摘要字段**，不做原文全文检索（FTS5 trigram 对 2 字中文失效，未接入）；哈希向量无语义泛化力，陌生改写靠 BM25 兜底。
+14. **单条 `hits` 到 2147483647 后不再增长**（不回绕），此后它在淘汰序列里永远排最后。
+15. **pending 队列只在内存**：写入失败进 `state.pending` 并在后续事件/关闭时重试，插件卸载仍未写成的那部分丢失，日志打 `MEMORY_PENDING` 的 `remaining`。
