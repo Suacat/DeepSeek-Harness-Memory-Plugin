@@ -126,7 +126,7 @@ PRAGMA busy_timeout = 5000;     -- 锁等待 5 秒
 |---|---|---|
 | `HUMAN_SOURCE_KINDS` | `['user', 'retry']` | 只有这两种是真人说的话 |
 
-`classifyMessage(message)`（`src/filter.js:71-87`）的判定顺序：
+`classifyMessage(message)`（`src/filter.js:80-96`）的判定顺序：
 
 1. 带非文本块（图片 / 文件）→ **不注入**（`reason: 'has-non-text'`）；
 2. 没有任何文本 → **不注入**（`reason: 'empty'`，本来也没有内容可存）；
@@ -137,7 +137,7 @@ PRAGMA busy_timeout = 5000;     -- 锁等待 5 秒
 
 `classifyTurn(events)`（`src/filter.js:106-130`）语义不变：整回合**每一条** `user/message` 都是注入才过滤，一条真人消息保住整回合；没有 `user/message` 的回合从不过滤。命中的 `rule` / `label` 取最后一条注入的值。
 
-`finalize()` 在摘要之前调用它（`src/capture.js:197-218`），命中时记 `filtered_turn`（info，`rule` / `source_kind` / `user_messages` / `turn`）并清空缓冲，不写 memory、不写 journal。开关 `filterSystemInjection`（默认 `true`）关掉时整段跳过。
+`finalize()` 在摘要之前调用它（`src/capture.js:201-219`），命中时记 `filtered_turn`（info，`rule` / `source_kind` / `user_messages` / `turn`）并清空缓冲，不写 memory、不写 journal。开关 `filterSystemInjection`（默认 `true`）关掉时整段跳过。
 
 ### 2.5 子代理、重载恢复、写失败
 
@@ -290,7 +290,7 @@ planned = min(n, eligible)         // eligible = 命中 at <= cutoff 的行数
 | `SUBAGENT_RESTRICT_SKIPPED` | warn | 子代理的 `restrict` / `guard` 没挂上，只剩工具内早退 |
 | `LOG_WRITE_FAILED` | warn | 日志自身写失败（限频） |
 
-状态码 `STATE_CODES`（`:123-128`）：`capacity_changed` / `reindexed` / `evict_run` / `filtered_turn`。关键状态落盘的事件对应字段：`capacity_changed`（`src/evict.js:48-58`，`from` / `to` / `alpha_before` / `alpha_after` / `g_avg`）、`reindexed`（`src/search.js:81-85`，`rows` / `dims` / `durationMs`）、`evict_run`（`src/evict.js:132-144`，`n` / `eligible` / `planned` / `deleted` 条数 / `entries` / `alpha` / `kind`）、`filtered_turn`（`src/capture.js:203-212`，`rule` 形如 `source:<kind>`、`source_kind`、`user_messages`；见 2.4）。
+状态码 `STATE_CODES`（`:123-128`）：`capacity_changed` / `reindexed` / `evict_run` / `filtered_turn`。关键状态落盘的事件对应字段：`capacity_changed`（`src/evict.js:48-58`，`from` / `to` / `alpha_before` / `alpha_after` / `g_avg`）、`reindexed`（`src/search.js:81-85`，`rows` / `dims` / `durationMs`）、`evict_run`（`src/evict.js:132-144`，`n` / `eligible` / `planned` / `deleted` 条数 / `entries` / `alpha` / `kind`）、`filtered_turn`（`src/capture.js:204-214`，`rule` 形如 `source:<kind>`、`source_kind`、`user_messages`；见 2.4）。
 
 **轮转与保留**：文件名按**本地日期** `events-${dayStamp(now)}.jsonl`，每次写入前比较日期串，变了就切文件（`fileFor()`，`:201-209`）。`prune()` 扫同前缀的 `.jsonl`，`mtimeMs < now - retainDays * 86400000` 就删（`RETAIN_DAYS = 14`，`:21`、`:339-360`）；`maintenance.jsonl` / `plugin.log` 不在前缀内，永不被清理。激活时调一次，删掉的数量写进 `plugin_ready.pruned`（`index.js:80`、`:200`）。
 
