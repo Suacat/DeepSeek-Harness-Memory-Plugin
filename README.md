@@ -520,8 +520,10 @@ Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
 
 | 判据 | 依据 |
 |---|---|
-| `source.form === 'relay'` | 官方 `ContextForm.relay` 的定义：「A message another agent addressed to this one.」——语义字段，主判据 |
-| `source.kind` 里含 `subagent` | 生产者命名约定，弱判据；生产者没填 `form` 时靠它 |
+| `source.kind === 'agent-message'` | 官方 `AgentMessageSource.kind`：两个 agent 之间的一条消息，主判据 |
+| `source.form === 'relay'` | 同一个 `AgentMessageSource` 固定的 `form`，官网定义：「A message another agent addressed to this one.」 |
+
+**`subagent-settled` 不算**：它是运行时对子代理结局的陈述（`SubagentSettledMessageSource`，`kind: 'subagent-settled'` + `form: 'notice'`）。官网特意把它和 `agent-message` 分成两个 kind——一个是发送方自己选的内容，一个是管理器在陈述子级结局，合起来会把子级没说过的话记在它头上。它照常入库，但**不套转发标题**。
 
 代码在 `src/source.js` 的 `isSubagentSource()`，**不写死任何具体 kind 清单**——`MessageSource` 是 merge-extensible sum type，列清单一定会过期。
 

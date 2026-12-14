@@ -85,7 +85,7 @@ test('a relay-form message gets the uniform title', () => {
   const w = world()
   try {
     const s = session()
-    const source = { form: 'relay', agent: 'checker-1', kind: 'subagent' }
+    const source = { kind: 'agent-message', form: 'relay', agent: 'checker-1' }
     for (const e of turn(1, [userMessage('子代理报告：改完了', { source })], Date.now() - 60_000)) w.capture.observe(s, e)
     const memory = w.store.allMemories()[0]
     assert.equal(memory.title, '子代理：checker-1（第 1 轮）')
@@ -96,14 +96,20 @@ test('a relay-form message gets the uniform title', () => {
   }
 })
 
-test('a kind carrying subagent gets the uniform title, labelled by kind', () => {
+test('a subagent-settled notice keeps an ordinary title and still gets stored', () => {
+  // SubagentSettledMessageSource is kind 'subagent-settled' + form 'notice': the
+  // runtime's account of a child settling, not a relay. It is saved like any
+  // other message, but it must not borrow the relay title.
   const w = world()
   try {
     const s = session()
-    for (const e of turn(1, [userMessage('报告正文', { source: { kind: 'subagent-settled' } })], Date.now() - 60_000)) {
+    for (const e of turn(1, [userMessage('子代理已结束：完成', { source: { kind: 'subagent-settled', form: 'notice' } })], Date.now() - 60_000)) {
       w.capture.observe(s, e)
     }
-    assert.equal(w.store.allMemories()[0].title, '子代理：subagent-settled（第 1 轮）')
+    const memory = w.store.allMemories()[0]
+    assert.doesNotMatch(memory.title, /^子代理：/)
+    assert.match(memory.title, /子代理已结束/)
+    assert.equal(memory.userText, '子代理已结束：完成')
   } finally {
     w.close()
   }
@@ -113,7 +119,7 @@ test('the round number counts relayed turns per session, from 1', () => {
   const w = world()
   try {
     const s = session()
-    const relay = { form: 'relay', agent: 'worker', kind: 'subagent' }
+    const relay = { kind: 'agent-message', form: 'relay', agent: 'worker' }
     for (const e of turn(1, [userMessage('真话', { source: { kind: 'user' } })], Date.now() - 300_000)) w.capture.observe(s, e)
     for (const e of turn(2, [userMessage('第一次转达', { source: relay })], Date.now() - 200_000)) w.capture.observe(s, e)
     for (const e of turn(3, [userMessage('第二次转达', { source: relay })], Date.now() - 100_000)) w.capture.observe(s, e)
@@ -145,7 +151,7 @@ test('several relayed messages: user_text is the first one, exactly', () => {
   const w = world()
   try {
     const s = session()
-    const relay = { form: 'relay', agent: 'worker', kind: 'subagent' }
+    const relay = { kind: 'agent-message', form: 'relay', agent: 'worker' }
     const first = '第一条\n带换行与「引号」的原话'
     const second = '第二条不该被选中'
     for (const e of turn(1, [userMessage(first, { source: relay }), userMessage(second, { seq: 3, source: relay })], Date.now() - 60_000)) {
@@ -165,7 +171,7 @@ test('a long message is stored whole', () => {
     const s = session()
     const long = '部署一个长服务文本'.repeat(88) + 'x'.repeat(8)
     assert.equal(long.length, 800)
-    for (const e of turn(1, [userMessage(long, { source: { form: 'relay', kind: 'subagent' } })], Date.now() - 60_000)) {
+    for (const e of turn(1, [userMessage(long, { source: { kind: 'agent-message', form: 'relay' } })], Date.now() - 60_000)) {
       w.capture.observe(s, e)
     }
     assert.equal(w.store.allMemories()[0].userText, long)
@@ -191,7 +197,7 @@ test('includeSubagents=true still records a subagent session, with its title', (
   const w = world({ includeSubagents: true })
   try {
     const sub = { ...session('sub1'), header: { origin: 'subagent', cwd: 'C:\\work\\demo' } }
-    const source = { form: 'relay', agent: 'child', kind: 'subagent' }
+    const source = { kind: 'agent-message', form: 'relay', agent: 'child' }
     for (const e of turn(1, [userMessage('子代理会话里的消息', { source })], Date.now() - 60_000)) w.capture.observe(sub, e)
     assert.equal(w.store.counts().memories, 1)
     assert.equal(w.store.allMemories()[0].title, '子代理：child（第 1 轮）')

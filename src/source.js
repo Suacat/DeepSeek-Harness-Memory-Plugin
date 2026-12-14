@@ -14,24 +14,30 @@
 /**
  * Is this message one another agent addressed to this one?
  *
- * Two criteria, either one is enough:
+ * Criteria, either one is enough:
  *
- *   1. `source.form === 'relay'` — the documented meaning of that form is
- *      "A message another agent addressed to this one." (the `ContextForm`
- *      definition in the DSH reference). This is the semantic field.
- *   2. `source.kind` contains `subagent` — producers name their own `kind`, and
- *      the naming convention puts `subagent` in it. Weaker, but it still works
- *      where a producer leaves `form` unset.
+ *   1. `source.kind === 'agent-message'` — the producer DSH documents for
+ *      agent-to-agent messages (`AgentMessageSource`).
+ *   2. `source.form === 'relay'` — the context form that same source fixes.
  *
- * No concrete list of kinds is written down here: `MessageSource` is
- * merge-extensible, so any list would rot the moment a producer adds one.
+ * Why not "anything whose kind mentions subagent": `subagent-settled` is the
+ * runtime's own account of a child settling (`form: 'notice'`). The reference
+ * keeps it a different kind on purpose — an agent message is content the sender
+ * chose, while that one is the manager stating what became of the child — and a
+ * transcript that merged them would credit the child with words it never wrote.
+ * It is therefore **not** a relay and must not borrow the relay title.
+ *
+ * No list of every possible relay kind is written down here: `MessageSource` is
+ * merge-extensible, so such a list would rot the moment a producer adds one. The
+ * two criteria above are the documented shape of the one relay producer there is.
  *
  * @param {object|undefined|null} source - `event.data.source`.
  * @returns {boolean} true when the message came from another agent.
  */
 export function isSubagentSource(source) {
+  if (source?.kind === 'agent-message') return true
   if (source?.form === 'relay') return true
-  return typeof source?.kind === 'string' && source.kind.includes('subagent')
+  return false
 }
 
 /**

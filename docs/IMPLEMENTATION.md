@@ -124,8 +124,10 @@ PRAGMA busy_timeout = 5000;     -- 锁等待 5 秒
 
 | 判据 | 依据 |
 |---|---|
-| `source.form === 'relay'` | `ContextForm.relay` 的定义：「A message another agent addressed to this one.」，语义字段 |
-| `source.kind` 含 `subagent` | 生产者命名约定（弱判据，生产者在 `form` 缺省时仍能识别） |
+| `source.kind === 'agent-message'` | `AgentMessageSource.kind`：两个 agent 之间的一条消息 |
+| `source.form === 'relay'` | `AgentMessageSource` 固定的 `form`，`ContextForm.relay` 定义：「A message another agent addressed to this one.」 |
+
+`subagent-settled` **不命中**：`SubagentSettledMessageSource` 是 `kind: 'subagent-settled'` + `form: 'notice'`，属运行时通知而非转发；它照常入库，标题走普通逻辑。
 
 代码里**没有任何具体 kind 清单**：`MessageSource` 是 merge-extensible sum type，列清单一定会过期。判定只读 `source`，不读消息正文。
 
@@ -360,7 +362,7 @@ planned = min(n, eligible)         // eligible = 命中 at <= cutoff 的行数
 | `capture` / `empty-episode` | 回合落盘与失败标记、save 关联、子代理两态、写失败重试、journal 顺序、dispose 保底不建 episode、resume 三态、**800 字原话原样落库（无省略号、不拼流程）**、子代理原话原样存、`bytes` 按 `user_text` 计；`NO_CONTEXT`、`EPISODE_EMPTY`、进行中回合仍可建、原文被回收仍可建 |
 | `db` / `db-schema` | 计数与字节、唯一约束、trim、级联、候选排序、`evictableCount`、hits 上限、meta 往返；三值 CHECK、`user_version = 4`、四表八索引、PRAGMA、重开 v4 库不抛错、老库与未来版本被拒且不被回写 |
 | `evict` | 首写、α 缓存、`floor(α·N)`、两阶段、episode 级联、容量重算、保护期、审计字段、grace 0 |
-| `source` / `capture-source` | 判据只读 `source`：`form === 'relay'` 与 kind 含 `subagent` 命中，其余（含无 source、`user`/`retry`/`time-context`/未知 kind）都不命中；标签优先 agent 名、回退 kind；原先被丢弃的 kind 现在都入库；转发回合标题 `子代理：<标签>（第 n 轮）` 且 n 按会话递增；`user_text` 取第一条转发消息逐字；子代理**会话**仍不进库，`includeSubagents=true` 时入库并走同一标题 |
+| `source` / `capture-source` | 判据只读 `source`：`kind === 'agent-message'` 或 `form === 'relay'` 命中（`subagent-settled` 不算），其余（含无 source、`user`/`retry`/`time-context`/未知 kind）都不命中；标签优先 agent 名、回退 kind；原先被丢弃的 kind 现在都入库；转发回合标题 `子代理：<标签>（第 n 轮）` 且 n 按会话递增；`user_text` 取第一条转发消息逐字；子代理**会话**仍不进库，`includeSubagents=true` 时入库并走同一标题 |
 | `log` | 字段齐全、码表遍历、未知码不丢、短标签、跨日与 14 天清理、降级与 60 秒限频、环形缓冲与计数 |
 | `migrate-v3` | `episode_memory` 行数前后一致与逐行比对、结论全清、幂等、dry-run 不写、无表跳过、未来版本拒绝、v3 库跑 migrate-v2 退 0 |
 | `migrate-v4` | `convertSummary()` 三种规则、v3 → v4 链接逐行不变、`user_text` 等于 `；流程：` 前那段且后缀已去、默认 dry-run 不写不备份、`--apply` 留备份且备份是 v3 形状、幂等 `already-v4`、v2 库被拒、无表跳过、v4 库跑 migrate-v3 不误伤 |
