@@ -1,6 +1,6 @@
 # dsh-memory
 
-> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **18 文件 236 条**（2026-12-14 逐文件实测全绿）。**代码全部就绪**：五个工具可用（`memory_save` / `memory_recall` / `memory_open` / `memory_stats` / `memory_note`）；episode 唯一来源是 `memory_save`，没有自动触发器；库结构 `user_version = 4`，`Store` 会拒绝老库；结构化文件日志 + 错误码 + 按天轮转；采集默认全存、只识别子代理来源并统一标题；子代理看不到 `memory_save`、只能读记忆区；记忆区由 `tool:memory-block` 段每步注入。**运行版与运行库尚待同步/迁移**，见下方「还差什么」。
+> **状态**：已安装于 `desktop` profile；浏览器配置页已验证；单测 **18 文件 236 条**（2026-12-14 逐文件实测全绿）。**代码全部就绪**：五个工具可用（`memory_save` / `memory_recall` / `memory_open` / `memory_stats` / `memory_note`）；episode 唯一来源是 `memory_save`，没有自动触发器；库结构 `user_version = 4`，`Store` 会拒绝老库；结构化文件日志 + 错误码 + 按天轮转；采集默认全存、只识别子代理来源并统一标题；子代理看不到 `memory_save`、只能读记忆区；记忆区由 `tool:memory-block` 段每步注入。运行版已与工作副本同步（`index.js` / `client.js` / `src\*.js` 逐文件 SHA256 一致），运行库已迁移 `user_version = 4`；剩余待办见下方「还差什么」。
 > 一句话：本地记忆库插件。把每段对话落成 memory，存「摘要 + 原文」两级，BM25 + 向量混合检索，按 α 系数淘汰；另有一块人可手改的记忆区 `memory.md`。
 > `desktop` profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`；本目录 `projects\dsh-memory` 是工作副本，不是 profile 直接加载的那个。
 
@@ -45,17 +45,12 @@ cd projects\dsh-memory
 
 1. **保存后要重载才生效**：插件在激活时读一次配置，配置页保存（`client.js` 的 `controller.form.mutate`）只更新 Host 的引用，不改变已运行实例的行为；需要 `set_plugin false → true` 或重启。验证：改 `recallLimit` 后保存，不重载时 `memory_stats.recallTokenBudget` 仍是旧值，重载后变成新值。
 2. **peer 对齐要跟 DSH 升级一起看**：本工作副本与运行版的 `dsh-tools` peer 都是 `>=0.2.2-rc.1`；当前运行时是 `0.3.0-rc.1`，peer 范围覆盖得住；DSH 再升级时两处一起看，避免新运行时超出 peer 范围。验证：升级后 `list_plugins` 里该条目没有 failed。
-3. **副本不会自动同步**：本目录改动不影响运行版；要更新运行版时，显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 并重载插件。验证：`Get-FileHash` 比对两处 `index.js` 一致，再重载。
-4. **工作副本与运行版可能不一致**：运行版是工作区外文件，同步与否以实测为准；需要确认时对比两处 `src\`、`index.js` 的文件哈希，不要假定一致。验证：哈希一致，或把差异列出来。
-5. **运行版可能落后于工作副本**：工作副本改了代码、运行版没同步时，运行中的插件仍是旧行为；按本节第 3 项同步后重载。验证：重载后宿主日志的 `ready` 横幅与 `memory_stats` 字段与工作副本一致。
-6. **`memory_note` 用 `guard` + 工具内判定，不用 `restrict`**：`restrict` 按工具名整条屏蔽，会让子代理连 `read` 也没有，表达不了「能读不能写」（`src/note-tool.js` 头部注释写明了这一点）。保持现状。验证：子代理调 `write` 得 `READ_ONLY_SESSION`、调 `read` 正常。
-7. **打包集合没有按官方推荐集合核对**：`package.json` 的 `files` 是自己的白名单，含 `package.json` 是 npm 强制。要不要严格对齐官方推荐，尚未决定；先核一次实际打包内容。验证：`npm pack --dry-run` 的文件清单与预期一致。
-8. **真实 Host 上只验过激活与配置页，没验过资源释放**：`ctx.on` / `ctx.tools.register` 随插件卸载回收，`Capture` 的状态由 `index.js` 的 `ctx.effect` 手动清；禁用再启用插件后有没有残留状态、方案段有没有重复注册，都没实测。验证：`set_plugin false → true` 后 `memory_stats.entries` 只反映库里的行，系统提示里 `tool:memory-block` 只出现一次。
-9. **日志拿不到「按请求串链路」**：没有 `requestId`，只能按 `session_id` 后 6 位短标签串会话。验证：同一请求的多条记录能按 `session_id` + `ts` 排成一串，但区分不了同一会话里并发交错的两条请求。
-10. **日志降级通道没在真实 Host 上验过**：`createLogger` 的 `fallback` 注入有单测，但把 `<dataDir>/log` 写坏后 `ctx.logger` 那一路的限频降级没实测。验证：把 `log` 目录设成只读，触发一次日志写入，看宿主控制台出现降级消息且记忆写入不受影响。
-11. **加载顺序没在真实 Host 上验过**：单元测试用的是装配出来的 Context，`inject = ['tools', 'systemPrompt']` 之外的加载顺序只按官方文档写。验证：冷启动 Host，`list_plugins` 里该条目无 failed、`ready` 横幅出现。
-12. **运行库待迁移到 v4**：代码已经是 `user_version = 4` 的形状，但运行库迁移到几版只能实测（动手前先跑 `PRAGMA user_version` 与 `PRAGMA table_info(memories)`）。真库停在旧版时插件会拒绝打开并提示跑脚本，这是设计如此、不是坏库。验证：实测 `user_version = 4` 且 `memories` 有 `user_text` 列、无 `summary` 列。
-13. **真库迁移要先停插件、先 dry-run**：三个脚本都支持 `--dry-run` 与备份（`migrate-v4` 默认就是 dry-run，写库要 `--apply`），但都不该在 Host 运行中对着真库跑。验证：迁移输出 `post-check.ok`，`episode_memory` 行数前后一致。
+3. **`memory_note` 用 `guard` + 工具内判定，不用 `restrict`**：`restrict` 按工具名整条屏蔽，会让子代理连 `read` 也没有，表达不了「能读不能写」（`src/note-tool.js` 头部注释写明了这一点）。保持现状。验证：子代理调 `write` 得 `READ_ONLY_SESSION`、调 `read` 正常。
+4. **打包集合没有按官方推荐集合核对**：`package.json` 的 `files` 是自己的白名单，含 `package.json` 是 npm 强制。要不要严格对齐官方推荐，尚未决定；先核一次实际打包内容。验证：`npm pack --dry-run` 的文件清单与预期一致。
+5. **真实 Host 上只验过激活与配置页，没验过资源释放**：`ctx.on` / `ctx.tools.register` 随插件卸载回收，`Capture` 的状态由 `index.js` 的 `ctx.effect` 手动清；禁用再启用插件后有没有残留状态、方案段有没有重复注册，都没实测。验证：`set_plugin false → true` 后 `memory_stats.entries` 只反映库里的行，系统提示里 `tool:memory-block` 只出现一次。
+6. **日志拿不到「按请求串链路」**：没有 `requestId`，只能按 `session_id` 后 6 位短标签串会话。验证：同一请求的多条记录能按 `session_id` + `ts` 排成一串，但区分不了同一会话里并发交错的两条请求。
+7. **日志降级通道没在真实 Host 上验过**：`createLogger` 的 `fallback` 注入有单测，但把 `<dataDir>/log` 写坏后 `ctx.logger` 那一路的限频降级没实测。验证：把 `log` 目录设成只读，触发一次日志写入，看宿主控制台出现降级消息且记忆写入不受影响。
+8. **加载顺序没在真实 Host 上验过**：单元测试用的是装配出来的 Context，`inject = ['tools', 'systemPrompt']` 之外的加载顺序只按官方文档写。验证：冷启动 Host，`list_plugins` 里该条目无 failed、`ready` 横幅出现。
 
 ## 日志
 
