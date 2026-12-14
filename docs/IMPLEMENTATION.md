@@ -1,7 +1,7 @@
 # dsh-memory 实现细节
 
 > 本文件只描述**代码现在的行为**，按当前源码逐条核对；`文件:行` 为当前行号，核不准的只写文件名。
-> 设计源是 [README](../README.md)，状态与下一步看 [GUIDE](../GUIDE.md)。最后核对：2026-12-14（17 文件 230 条测试全绿）。
+> 设计源是 [README](../README.md)，状态与下一步看 [GUIDE](../GUIDE.md)。最后核对：2026-12-14（18 文件 230 条测试全绿）。
 
 ---
 
@@ -116,28 +116,25 @@ PRAGMA busy_timeout = 5000;     -- 锁等待 5 秒
 
 **`detail` 的落点**：先进 `state.pendingDetail`（`:333-337`），回合结束时拼成 `## 补充说明（memory_save）` 追加到原文末尾（`:222`），然后**一起**受 `detailMaxChars` 截断。`detail` 不进检索索引。
 
-### 2.4 采集过滤：按 `source.kind` 判注入（`src/filter.js`）
+### 2.4 采集：默认全存，只识别子代理来源（`src/source.js`）
 
-**判据只看 `user/message` 的结构化字段 `source.kind`，完全不看消息正文**——不匹配前缀、不跑正则、不做关键词判断。
+**没有任何过滤**：每条 `user/message` 都落成 memory。`finalize()` 不再判断「这是不是注入」，日志里也没有 `filtered_turn` 事件了。
 
-官方文档 `reference/subsystems/session` 写明：`user/message` 的 `content` 是原样投影的，区分来源靠 `source`。`MessageSource` 是 merge-extensible sum type（`@deepseek-ai/dsh-llm` 的 `MessageSourceMap`），**没有固定全集**，各生产者自己声明 kind。据此用**真人白名单**而不是注入黑名单：
+唯一保留的判定是**这条消息是不是另一个 agent 发来的**（`isSubagentSource()`，`src/source.js:32-35`）：
 
-| 常量 | 值 | 含义 |
-|---|---|---|
-| `HUMAN_SOURCE_KINDS` | `['user', 'retry']` | 只有这两种是真人说的话 |
+| 判据 | 依据 |
+|---|---|
+| `source.form === 'relay'` | `ContextForm.relay` 的定义：「A message another agent addressed to this one.」，语义字段 |
+| `source.kind` 含 `subagent` | 生产者命名约定（弱判据，生产者在 `form` 缺省时仍能识别） |
 
-`classifyMessage(message)`（`src/filter.js:80-96`）的判定顺序：
+代码里**没有任何具体 kind 清单**：`MessageSource` 是 merge-extensible sum type，列清单一定会过期。判定只读 `source`，不读消息正文。
 
-1. 带非文本块（图片 / 文件）→ **不注入**（`reason: 'has-non-text'`）；
-2. 没有任何文本 → **不注入**（`reason: 'empty'`，本来也没有内容可存）；
-3. `source.kind` 在 `HUMAN_SOURCE_KINDS` 里 → **不注入**（`reason: 'human:<kind>'`）；
-4. 其余一律**注入**（`reason: 'source-kind'`），`rule` 形如 `source:<kind>`，`label` 就是该 kind；`source` 或 `kind` 缺失时 `rule` 为 `source:no-source`。
+命中时（`firstRelayedMessage()`，`src/summarize.js:177-179`）：
 
-第 4 条是**默认拒绝**：kind 是开放集合，这个 build 没见过的 kind 不能当成人说话。`subagent` 与 `agent-message` 都不在代码里出现——它们没有分支，只是普通的不在白名单里的 kind。
+- **标题**统一成 `子代理：<来源标签>（第 n 轮）`（`subagentTitle()`）。来源标签取 `agent` / `agentName` / `name` / `from` 里的第一个非空字符串，取不到用 `source.kind`，再取不到是「未知来源」（`subagentLabel()`）。`n` 是 `state.relayedTurns`，每会话从 1 计数，只在 `finalize()` 见到转发回合时自增（`src/capture.js`）。
+- **`user_text`** 取第一条转发消息的原文，逐字保存（`extractUserText()`，`src/summarize.js:161-169`）。
 
-`classifyTurn(events)`（`src/filter.js:106-130`）语义不变：整回合**每一条** `user/message` 都是注入才过滤，一条真人消息保住整回合；没有 `user/message` 的回合从不过滤。命中的 `rule` / `label` 取最后一条注入的值。
-
-`finalize()` 在摘要之前调用它（`src/capture.js:201-219`），命中时记 `filtered_turn`（info，`rule` / `source_kind` / `user_messages` / `turn`）并清空缓冲，不写 memory、不写 journal。开关 `filterSystemInjection`（默认 `true`）关掉时整段跳过。
+非转发回合的标题逻辑不变。**注意这与「子代理会话」是两件事**：`origin === 'subagent'` 的**会话**仍由 `skipsSubagent()` 整条跳过（见 2.5），而这里识别的是**主会话里**收到的转发消息。
 
 ### 2.5 子代理、重载恢复、写失败
 
@@ -285,12 +282,11 @@ planned = min(n, eligible)         // eligible = 命中 at <= cutoff 的行数
 | `JOURNAL_APPEND_FAILED` | warn | journal 追加失败 |
 | `BLOCK_READ_FAILED` | warn | 读记忆区失败（按空内容继续） |
 | `EPISODE_EMPTY` | warn | 没有可归属成员、也没有进行中的回合，拒绝建 episode |
-| `EPISODE_CONCLUSION_REFRESH_FAILED` | warn | 成员汇总结论失败（当前代码已无调用方，码保留） |
 | `SUBAGENT_NOTICE_SKIPPED` | warn | 子代理的记忆区只读说明段没挂上 |
 | `SUBAGENT_RESTRICT_SKIPPED` | warn | 子代理的 `restrict` / `guard` 没挂上，只剩工具内早退 |
 | `LOG_WRITE_FAILED` | warn | 日志自身写失败（限频） |
 
-状态码 `STATE_CODES`（`:123-128`）：`capacity_changed` / `reindexed` / `evict_run` / `filtered_turn`。关键状态落盘的事件对应字段：`capacity_changed`（`src/evict.js:48-58`，`from` / `to` / `alpha_before` / `alpha_after` / `g_avg`）、`reindexed`（`src/search.js:81-85`，`rows` / `dims` / `durationMs`）、`evict_run`（`src/evict.js:132-144`，`n` / `eligible` / `planned` / `deleted` 条数 / `entries` / `alpha` / `kind`）、`filtered_turn`（`src/capture.js:204-214`，`rule` 形如 `source:<kind>`、`source_kind`、`user_messages`；见 2.4）。
+状态码 `STATE_CODES`：`capacity_changed` / `reindexed` / `evict_run`。关键状态落盘的事件对应字段：`capacity_changed`（`src/evict.js:48-58`，`from` / `to` / `alpha_before` / `alpha_after` / `g_avg`）、`reindexed`（`src/search.js:81-85`，`rows` / `dims` / `durationMs`）、`evict_run`（`src/evict.js:132-144`，`n` / `eligible` / `planned` / `deleted` 条数 / `entries` / `alpha` / `kind`）。
 
 **轮转与保留**：文件名按**本地日期** `events-${dayStamp(now)}.jsonl`，每次写入前比较日期串，变了就切文件（`fileFor()`，`:201-209`）。`prune()` 扫同前缀的 `.jsonl`，`mtimeMs < now - retainDays * 86400000` 就删（`RETAIN_DAYS = 14`，`:21`、`:339-360`）；`maintenance.jsonl` / `plugin.log` 不在前缀内，永不被清理。激活时调一次，删掉的数量写进 `plugin_ready.pruned`（`index.js:80`、`:200`）。
 
@@ -356,7 +352,7 @@ planned = min(n, eligible)         // eligible = 命中 at <= cutoff 的行数
 
 **跑法**：逐文件跑（`node test\<file>.test.mjs`），不要用 `node --test test/`——本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 的 `scripts.test` 就是 `node --test test/`，在本机不可用。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败。
 
-**17 个文件 / 230 条，2026-12-14 逐文件实测全绿**（block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 17 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6）。无 `describe`、无 `skip`、无 `only`。
+**18 个文件 / 230 条，2026-12-14 逐文件实测全绿**（block 17 / capture-source 10 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 10 / note-tool 25 / rank 6 / search 15 / source 5 / summarize 13 / tools 17 / vector 6）。无 `describe`、无 `skip`、无 `only`。
 
 | 文件 | 覆盖什么 |
 |---|---|
@@ -364,7 +360,7 @@ planned = min(n, eligible)         // eligible = 命中 at <= cutoff 的行数
 | `capture` / `empty-episode` | 回合落盘与失败标记、save 关联、子代理两态、写失败重试、journal 顺序、dispose 保底不建 episode、resume 三态、**800 字原话原样落库（无省略号、不拼流程）**、子代理原话原样存、`bytes` 按 `user_text` 计；`NO_CONTEXT`、`EPISODE_EMPTY`、进行中回合仍可建、原文被回收仍可建 |
 | `db` / `db-schema` | 计数与字节、唯一约束、trim、级联、候选排序、`evictableCount`、hits 上限、meta 往返；三值 CHECK、`user_version = 4`、四表八索引、PRAGMA、重开 v4 库不抛错、老库与未来版本被拒且不被回写 |
 | `evict` | 首写、α 缓存、`floor(α·N)`、两阶段、episode 级联、容量重算、保护期、审计字段、grace 0 |
-| `filter` | **只认 kind 不认文本**：`user` / `retry` 是真人；16 个实测 kind、未知 kind、`source` 或 `kind` 缺失都判注入；真人贴 `Background subagent …` 不误杀、注入改写措辞仍被过滤；非文本块与空内容不注入；回合级「一条真话即保留」、开关、过滤后不落库但有 `filtered_turn` |
+| `source` / `capture-source` | 判据只读 `source`：`form === 'relay'` 与 kind 含 `subagent` 命中，其余（含无 source、`user`/`retry`/`time-context`/未知 kind）都不命中；标签优先 agent 名、回退 kind；原先被丢弃的 kind 现在都入库；转发回合标题 `子代理：<标签>（第 n 轮）` 且 n 按会话递增；`user_text` 取第一条转发消息逐字；子代理**会话**仍不进库，`includeSubagents=true` 时入库并走同一标题 |
 | `log` | 字段齐全、码表遍历、未知码不丢、短标签、跨日与 14 天清理、降级与 60 秒限频、环形缓冲与计数 |
 | `migrate-v3` | `episode_memory` 行数前后一致与逐行比对、结论全清、幂等、dry-run 不写、无表跳过、未来版本拒绝、v3 库跑 migrate-v2 退 0 |
 | `migrate-v4` | `convertSummary()` 三种规则、v3 → v4 链接逐行不变、`user_text` 等于 `；流程：` 前那段且后缀已去、默认 dry-run 不写不备份、`--apply` 留备份且备份是 v3 形状、幂等 `already-v4`、v2 库被拒、无表跳过、v4 库跑 migrate-v3 不误伤 |

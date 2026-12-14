@@ -1,5 +1,7 @@
 /** Deterministic, model-free summaries and timestamped transcripts. */
 
+import { isSubagentSource, subagentLabel } from './source.js'
+
 const OUTCOME_RANK = { success: 0, partial: 1, failure: 2 }
 
 const FILE_TOOLS = new Set(['write', 'edit', 'edit_file', 'write_file', 'create_file', 'apply_patch'])
@@ -149,20 +151,38 @@ export function capText(text, max) {
 /**
  * The **complete** text of the turn's first user message.
  *
- * Not filtered, not clipped: a memory stores what the person actually said, in
- * full. Subagent sessions are already excluded upstream by
- * `capture.skipsSubagent()`, so nothing here looks at the sender.
+ * Not clipped and not reworded: a memory stores what arrived, in full. When the
+ * turn carries a message relayed by another agent, that message's text is the
+ * one kept (the first of them, if several) — the words are still exactly what
+ * was received. Subagent *sessions* are excluded upstream by
+ * `capture.skipsSubagent()`; this only looks at where a message came from.
  *
  * @param {object[]} events - the turn's buffered events.
  * @returns {string} the full text, or `''` when the turn has none.
  */
 export function extractUserText(events) {
-  for (const ev of events) {
-    if (ev.type !== 'user/message') continue
+  const users = events.filter((ev) => ev.type === 'user/message')
+  const relayed = users.find((ev) => isSubagentSource(ev.data?.source))
+  for (const ev of relayed ? [relayed, ...users] : users) {
     const text = textOf(ev.data?.content)
     if (text) return text
   }
   return ''
+}
+
+/**
+ * The first relay from another agent in this turn, or `undefined`.
+ *
+ * @param {object[]} events - the turn's buffered events.
+ * @returns {object|undefined} the `user/message` event.
+ */
+export function firstRelayedMessage(events) {
+  return events.find((ev) => ev.type === 'user/message' && isSubagentSource(ev.data?.source))
+}
+
+/** Title shape for a turn whose first message was relayed by another agent. */
+export function subagentTitle(source, round) {
+  return `子代理：${subagentLabel(source)}（第 ${round} 轮）`
 }
 
 /**
@@ -174,7 +194,7 @@ export function extractUserText(events) {
  * The conclusion is not here either — the model writes it through
  * `memory_save` and it lives on the episode.
  */
-export function summarizeTurn(events) {
+export function summarizeTurn(events, { round = 1 } = {}) {
   const userText = extractUserText(events)
   const calls = events.filter((e) => e.type === 'tool/call')
   const flow = compactSteps(calls.map(toolStep))
@@ -188,7 +208,10 @@ export function summarizeTurn(events) {
   const worked = work.length > 0 ? `（${work.join('，')}）` : ''
 
   const firstLine = clip(userText.split('\n').find((line) => line.trim()) ?? '', 40)
-  const title = firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
+  const relayed = firstRelayedMessage(events)
+  const title = relayed
+    ? subagentTitle(relayed.data?.source, Number.isFinite(round) ? round : 1)
+    : firstLine || (calls[0] ? `执行 ${calls[0].data?.name ?? '工具'}` : '未命名任务')
   const flowText = flow.length > 0 ? `；流程：${flow.join(' → ')}` : ''
 
   const body = userText

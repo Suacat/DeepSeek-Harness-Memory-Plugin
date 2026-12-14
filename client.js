@@ -27,7 +27,6 @@ window.__ModuleLoader__.load({
       { key: 'userTextMaxChars', kind: 'number' },
       { key: 'journalMaxBytes', kind: 'number' },
       { key: 'includeSubagents', kind: 'boolean' },
-      { key: 'filterSystemInjection', kind: 'boolean' },
       { key: 'memoryBlockMaxChars', kind: 'number' },
       { key: 'recencyBoost', kind: 'number' },
     ]
@@ -57,7 +56,6 @@ window.__ModuleLoader__.load({
       userTextMaxChars: 'User text cap (chars)',
       journalMaxBytes: 'Journal segment cap (bytes)',
       includeSubagents: 'Record subagents',
-      filterSystemInjection: 'Filter system injections',
       memoryBlockMaxChars: 'Memory block character cap',
       recencyBoost: 'Recency weight',
     }
@@ -86,7 +84,6 @@ window.__ModuleLoader__.load({
       userTextMaxChars: '用户原话上限（字符）',
       journalMaxBytes: 'journal 段大小（字节）',
       includeSubagents: '记录子代理',
-      filterSystemInjection: '过滤系统注入',
       memoryBlockMaxChars: '记忆区字数上限',
       recencyBoost: '时间衰减权重',
     }

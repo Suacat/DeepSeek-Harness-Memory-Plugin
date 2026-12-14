@@ -3,7 +3,7 @@
 > 速览与当前状态看 [GUIDE.md](GUIDE.md)。本文件是**设计源**：五个工具的用法、记忆区、安装、配置、排错、依赖与测试环境、实现要求。
 > 代码现状（数据模型、DDL、采集、检索、淘汰、系统提示与记忆区、日志、迁移与版本守卫、测试基线、已知限制）看 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
 >
-> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **17 文件 230 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
+> 版本：1.0.0 · 已安装于 `desktop` profile；单测 **18 文件 230 条**（2026-12-14 逐文件实测全绿）。profile 指向 `C:\Users\13456\Documents\deepseek-harness-plugins\dsh-memory`，本目录 `projects\dsh-memory` 是工作副本。
 > 数据目录：由 `DSH_HOME` 解析为 `%DSH_HOME%\engram`，未设时为 `~/.dsh/engram`（§4.1）；数据库 `engram.db`（SQLite，WAL）。
 > 依赖：无第三方普通运行时依赖，但有 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery` 两个 peer，必须与当前运行时版本对齐（`>=0.2.2-rc.1`，见 §5）。持久化只用 Node 内置 `node:sqlite` / `node:fs` / `node:crypto`，不联网，无删除接口。
 
@@ -228,7 +228,7 @@
   scripts/migrate-v2.mjs  迁移脚本（v1 → v2，改 trigger CHECK + 加 episodes.conclusion，人工确认后执行）
   scripts/migrate-v3.mjs  迁移脚本（v2 → v3，重建 memories 去 conclusion 列）
   scripts/migrate-v4.mjs  迁移脚本（v3 → v4，memories.summary 改名 user_text，默认 dry-run，--apply 才写）
-  test/*.test.mjs       17 个测试文件、230 条用例（只用于本地测试，Host 不加载）
+  test/*.test.mjs       18 个测试文件、230 条用例（只用于本地测试，Host 不加载）
 ```
 
 包内**不装** `docs\`、`GUIDE.md`、`README.md`、`tmp\`——它们是工作副本的开发文档。本工作副本的 `package.json` 关键字段：
@@ -351,7 +351,7 @@
 
 表结构（四张表 + 8 个索引 + 4 条 PRAGMA + 6 个 meta 键）见 [IMPLEMENTATION 一](docs/IMPLEMENTATION.md)。
 
-### 4.2 配置项（15 个）
+### 4.2 配置项（14 个）
 
 | 键 | 默认 | 取值范围（超出被夹紧，不报错） | 说明 |
 |---|---|---|---|
@@ -366,7 +366,6 @@
 | `userTextMaxChars` | `500` | ≥ 1 | 返回给模型的 `user_text` 截断上限（字符）；超限直接砍、不加标记，库里仍是全文 |
 | `journalMaxBytes` | `1048576` | ≥ 65536 | journal 分片切换阈值（不计入 L）；单次追加可让分片略超 |
 | `includeSubagents` | `false` | 布尔 | 是否记录子代理会话；`false` 时自动采集与 `memory_save` 都跳过子代理 |
-| `filterSystemInjection` | `true` | 布尔 | 是否过滤整回合都是机器注入的回合（见 §9）；`false` 恢复旧行为（全收） |
 | `memoryBlockMaxChars` | `10000` | 数字 | 记忆区的字数上限（按码点算）；`0` 表示不限制（见 §11） |
 | `memoryBlockPath` | `''` | 字符串 | 记忆区文件路径；空串表示 `<dataDir>/memory.md`。非 volatile，改后需重载 |
 | `recencyBoost` | `0.15` | 0 – 1 | 时间衰减权重 |
@@ -377,7 +376,7 @@
 
 ### 4.3 配置页与生效时机
 
-- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；12 个运行期字段是 volatile（`enabled`、`dataDir`、`memoryBlockPath` 不是）（路径要在加载期解析，改它需要重载）。
+- `src/schema.js` 导出 `Config`（schemastery），提供字段定义、默认值与 `.volatile()` 标记；11 个运行期字段是 volatile（`enabled`、`dataDir`、`memoryBlockPath` 不是）（路径要在加载期解析，改它需要重载）。
 - **表单由插件自带的 `client.js` 渲染，不靠 Settings 自动生成**：`index.js:103-109` 显式调用了 `settings.configure({ auto: false })`，Host 不会为这个条目合成设置表单；配置卡片由 `client.js` 在 Plugins 页自己注册（`ctx.configForms.whileServed` → `ctx.slots.inject('plugins.item')`，`client.js:339-343`），字段清单在 `client.js` 的 `FIELDS`（11 项，与 volatile 字段一一对应）。`Config` 的 `.volatile()` 是这套机制的前提——Host 只为 volatile 字段提供在线可写的引用。
 - `enabled`、`dataDir`、`memoryBlockPath` **在界面上调不了**，只能改 profile 的 `cordis.patch.yml`。
 - 保存的值**在插件重载后生效**（配置在 `apply()` 时读一次）。
@@ -421,7 +420,7 @@ cd projects\dsh-memory
 
 17 个文件逐个跑（`& $node test\capture.test.mjs` … `& $node test\vector.test.mjs`），退出码都应为 0。**不要用 `node --test test/`**：本机沙箱禁止测试运行器为每个文件 spawn 子进程（EPERM）。`package.json` 里的 `scripts.test` 正是 `node --test test/`，在本机不可用。
 
-用例分布（2026-12-14 逐文件实测，合计 230）：block 17 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / filter 17 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 8 / note-tool 25 / rank 6 / search 15 / summarize 13 / tools 17 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
+用例分布（2026-12-14 逐文件实测，合计 230）：block 17 / capture-source 10 / capture 26 / db-schema 15 / db 10 / empty-episode 10 / evict 15 / log 16 / migrate-v3 6 / migrate-v4 8 / modules 10 / note-tool 25 / rank 6 / search 15 / source 5 / summarize 13 / tools 17 / vector 6。`capture.test.mjs` 的 stderr 里出现 `disk full` 是**故意模拟**写失败，属正常。
 
 ---
 
@@ -452,7 +451,7 @@ cd projects\dsh-memory
 ## 7. 实现要求（改这个插件必须守的）
 
 1. **配置双源**：加字段要同时改 `src/config.js` 的 `DEFAULTS` 与 `src/schema.js` 的 `Config`，`test/modules.test.mjs` 会拦住漂移。
-2. **volatile 与配置页同步**：能被在线调的字段加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项（当前 12 项），否则界面上调不到。
+2. **volatile 与配置页同步**：能被在线调的字段加 `.volatile()`，同时在 `client.js:20-32` 的 `FIELDS` 里加一项（当前 11 项），否则界面上调不到。
 3. **表单不由 Host 生成**：`index.js:103-109` 已关自动合成，改配置页只改 `client.js`。
 4. **不要加 `dependencies`**：peer 之外再加依赖会落物理副本、缺映射，反而加载不了。
 5. **运行版是仓库外覆盖**：改完要显式同步到 `Documents\deepseek-harness-plugins\dsh-memory` 再重载；那里没有 git 历史，只改工作副本也不影响正在使用的记忆库。
@@ -511,53 +510,44 @@ Get-Content "$log\events-*.jsonl" | Select-String '"session_id":"abcdef"'
 
 ---
 
-## 9. 采集过滤
+## 9. 采集：默认全存，只识别子代理来源
 
-DSH 会把若干种机器生成的内容当成普通 `user/message` 送进对话（子代理通知、每步时间采样、checkpoint 摘要、plan 模式切换、goal 轮次、定时提醒等）。这些回合被当成记忆写进去就只是噪声。
+**memories 的作用是保存所有记忆。** 所以这里没有「过滤」：每条 `user/message` 都会落成 memory，包括时间采样、runtime context、plan 切换、定时提醒、goal 轮次这些机器生成的内容。判定反过来写——**只判断「这条是不是子代理发来的」**，其余一律当普通消息存进去。
 
-### 9.1 判据是 `source.kind`，不是消息正文
+### 9.1 唯一保留的判定：是不是子代理消息
 
-官方文档（`reference/subsystems/session`）写明：`user/message` 的 `content` 是原样投影的，**区分来源靠 `source`**。`MessageSource` 是 merge-extensible sum type（`@deepseek-ai/dsh-llm` 的 `MessageSourceMap`），**没有固定全集**，各生产者自己声明 kind。
+判据只读 `source` 这个结构化字段，**从不读消息正文**（默认全存之后，文本里写什么都不影响入库）。两条判据，命中其一即为子代理来源：
 
-所以判据是**真人 kind 的白名单**（`src/filter.js` 的 `HUMAN_SOURCE_KINDS`）：
-
-| `source.kind` | 判定 |
+| 判据 | 依据 |
 |---|---|
-| `user` / `retry` | **真人**，照常入库 |
-| 其它任何 kind | **注入**，整回合判定时跳过 |
+| `source.form === 'relay'` | 官方 `ContextForm.relay` 的定义：「A message another agent addressed to this one.」——语义字段，主判据 |
+| `source.kind` 里含 `subagent` | 生产者命名约定，弱判据；生产者没填 `form` 时靠它 |
 
-「其它任何 kind」既包括运行版里实测存在的 `subagent` / `time-context` / `runtime-context` / `plan-mode` / `schedule` / `tool-goal` / `latest-reminder` / `repeat-tool-reminder` / `todo-reminder` / `timeline-priority` / `agent-message` / `action-cards` / `user-question-reply` / `user-approval` / `tool-registry` / `ptc-mode`，也包括**将来新增、这个版本还不认识的 kind**。`source` 缺失或 `kind` 缺失同样按注入处理——默认拒绝，新生产者不会因为没人登记就漏进库里。
+代码在 `src/source.js` 的 `isSubagentSource()`，**不写死任何具体 kind 清单**——`MessageSource` 是 merge-extensible sum type，列清单一定会过期。
 
-**不再用任何文本匹配**。原因有二：机器注入的文本是模型生成的，不是百分百固定的，严格前缀匹配会漏；反过来，真人把一段长得像系统通知的文本贴进来时，按文本匹配会**误杀**。现在同样一句话，只要 `source.kind` 是 `user`，就照常入库。
+### 9.2 子代理消息的标题
 
-> **子代理通知没有特例**：`subagent` 只是一个普通的不在白名单里的 kind，按上面的规则落进「注入」。代码里没有为它写的分支，文档里也不把它当保留来源。
+命中上面判据的回合，标题统一成：
 
-### 9.2 什么情况才跳过
-
-**整回合**的每条 `user/message` 都是注入才跳过；只要有一条是真人消息，整个回合照常落库（保住上下文）。另有两条既有例外：
-
-- **带非文本内容块的**（图片、文件）一律当真话，不跳过。
-- **没有任何文本的**消息不算注入（本来也没有内容可存）。
-
-跳过的回合**不进 memory、不进 episode**，但日志里有一条 `filtered_turn`（info），带 `rule`（形如 `source:<kind>`）、`source_kind`、`turn`、`user_messages`。缓冲照常推进，下一回合不受影响。
-
-### 9.3 怎么关
-
-配置项 `filterSystemInjection`（默认 `true`；配置页叫「过滤系统注入」）。设成 `false` 就恢复旧行为——机器注入回合也照常入库：
-
-```yaml
-- id: dsh-memory
-  config:
-    filterSystemInjection: false
+```
+子代理：<来源标签>（第 n 轮）
 ```
 
-改完要 `set_plugin false → true` 重载（§4.3）。
+- **来源标签**：取得到子代理名就用名字（`agent` / `agentName` / `name` / `from`），取不到就用 `source.kind`，再取不到是「未知来源」。
+- **n**：这个会话里第几个子代理消息回合，从 1 开始。
 
-### 9.4 旧量测与现在的判据
+`user_text` 仍然是消息原文，**逐字保存**：不加前缀、不拼接、不截断。一个回合里有多条子代理消息时取**第一条**。
 
-`tmp\a-verify\` 副本上的 167/167 命中、0/602 误伤是**旧前缀法**的实测，已经不代表现在的判据，不要拿它当本节的依据。按 `source.kind` 判定后，命中与误伤取决于 DSH 给每条 `user/message` 打什么 kind，而不是文本形态；这一版**没有**重跑真实库回放。
+非子代理消息的标题逻辑不变：用户消息首行截 40 字，没有用户消息则是 `执行 <首个工具>` 或「未命名任务」。
 
-已知的覆盖关系：旧前缀法认的那批文本在运行版里分别来自 `subagent`、`time-context`、`runtime-context`（checkpoint 摘要）、`plan-mode`、`tool-goal`（goal 轮次）、`schedule` 这些 kind，它们都不在 `HUMAN_SOURCE_KINDS` 里，照样会被过滤；而「正文长得像就过滤」这条路径已经没有代码了。
+### 9.3 子代理**会话**仍然不进库
+
+这是另一件事，和上面的「识别子代理消息」不同：`session.header.origin === 'subagent'` 的会话在 `includeSubagents = false`（默认）时整条链路跳过，`memory_save` 在子代理里也早退。把 `includeSubagents` 设为 `true` 才会记录子代理会话，此时它们的标题同样走 9.2 的格式。
+
+### 9.4 入库量会变大
+
+以前被当作注入丢掉的内容现在都会产生 memory。库的容量默认 1 GiB，短期没有压力，但 α 淘汰的节奏会变快——`memory_stats` 里看 `entries` 与 `recentEvictions` 即可。
+
 
 ---
 
@@ -675,7 +665,7 @@ DSH 会把若干种机器生成的内容当成普通 `user/message` 送进对话
 
 ### 12.5 为什么不做程序抽取
 
-从工具结果里正则抽提交号 / 路径 / 退出码有三个问题：**会猜错**（任何 7–40 位十六进制都可能被当成提交号）；**和模型自己的话对不上**（同一件事两处说法，检索时互相干扰）；为了防重复索引还得在 `textOf()` 里加「摘要已带结论就跳过这一列」这类判断。只留模型直传一条来源，三个问题一起消失。
+从工具结果里正则抽提交号 / 路径 / 退出码有三个问题：**会猜错**（任何 7–40 位十六进制都可能被当成提交号）；**和模型自己的话对不上**（同一件事两处说法，检索时互相干扰）。只留模型直传一条来源，三个问题一起消失。
 
 ### 12.6 迁移
 

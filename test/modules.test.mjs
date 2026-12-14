@@ -81,6 +81,26 @@ test('A3: the plugin config page no longer offers pressureRatio', () => {
   assert.ok(source.includes("key: 'recencyBoost'"), 'the field list survives')
 })
 
+// --- the injection filter is retired --------------------------------------
+
+test('filterSystemInjection is gone from DEFAULTS, Config, the page and the resolved config', () => {
+  assert.equal('filterSystemInjection' in DEFAULTS, false, 'DEFAULTS must not carry the retired key')
+  assert.equal('filterSystemInjection' in Config({}), false, 'Config must not carry it either')
+  assert.equal('filterSystemInjection' in resolveConfig({}), false)
+  const page = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.equal(page.includes('filterSystemInjection'), false, 'the config page must not offer it')
+})
+
+test('an old profile that still mentions filterSystemInjection still loads', () => {
+  // Dropping a setting must never make an existing profile fail to resolve.
+  const resolved = resolveConfig({ filterSystemInjection: false, capacityBytes: 2048 })
+  assert.equal('filterSystemInjection' in resolved, false, 'the key is ignored, not re-introduced')
+  assert.equal(resolved.capacityBytes, 2048, 'the neighbouring keys still resolve')
+  assert.deepEqual(Object.keys(resolveConfig({ filterSystemInjection: true })).sort(), Object.keys(resolveConfig({})).sort())
+  // A live settings reference (volatile field shape) is ignored the same way.
+  assert.equal('filterSystemInjection' in resolveConfig({ filterSystemInjection: { get: () => false } }), false)
+})
+
 test('default data dir lives under DSH_HOME', () => {
   const previous = process.env.DSH_HOME
   process.env.DSH_HOME = 'C:\\tmp\\dsh-home'

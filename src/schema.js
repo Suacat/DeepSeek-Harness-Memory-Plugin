@@ -4,9 +4,15 @@ import Schema from '@deepseek-ai/schemastery'
 import { DEFAULTS } from './config.js'
 
 /**
- * Runtime-tunable fields are volatile: the Host settings service exposes them
- * to the Plugins page and keeps a live reference per field. Activation-time
- * fields (`enabled`, `dataDir`) stay ordinary.
+ * Runtime-tunable fields are marked volatile: the Host keeps a live reference
+ * per volatile field, which is what lets a value change without a reload.
+ *
+ * The form itself is drawn by this plugin's `client.js` on the Plugins page —
+ * `index.js` calls `settings.configure({ auto: false })`, so the Host does not
+ * synthesise one. `client.js`'s `FIELDS` must therefore list every volatile
+ * field here, and only those.
+ *
+ * Activation-time fields (`enabled`, `dataDir`, `memoryBlockPath`) stay ordinary.
  */
 export const Config = Schema.object({
   enabled: Schema.boolean().default(DEFAULTS.enabled).description('Mount the memory plugin.'),
@@ -48,10 +54,6 @@ export const Config = Schema.object({
   includeSubagents: Schema.boolean()
     .default(DEFAULTS.includeSubagents)
     .description('Also record subagent turns.')
-    .volatile(),
-  filterSystemInjection: Schema.boolean()
-    .default(DEFAULTS.filterSystemInjection)
-    .description('Skip turns whose user messages are all machine-injected system text.')
     .volatile(),
   memoryBlockMaxChars: Schema.number()
     .default(DEFAULTS.memoryBlockMaxChars)

@@ -1,9 +1,8 @@
 /** Turns raw session events into timestamped memory rows and episodes. */
 
 import { basename } from 'node:path'
-import { classifyTurn } from './filter.js'
 import { newEpisodeId, newMemoryId } from './ids.js'
-import { capText, extractUserText, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
+import { capText, extractUserText, firstRelayedMessage, mergeEpisode, renderTranscript, summarizeTurn } from './summarize.js'
 
 const MAX_BUFFER_EVENTS = 4000
 
@@ -57,6 +56,9 @@ export class Capture {
       pendingDetail: [],
       pending: [],
       written: new Set(),
+      // Turns carrying a relay from another agent, in this session, so the
+      // uniform title can say 「第 n 轮」.
+      relayedTurns: 0,
     }
     this.sessions.set(session.id, state)
     return state
@@ -194,32 +196,12 @@ export class Capture {
       return
     }
 
-    // Drop turns whose every user message came from the harness rather than a
-    // person. The verdict comes from `source.kind` (see src/filter.js), never
-    // from the message text. The buffer advances either way, so the next turn
-    // still sees a clean slate.
-    if (this.config.filterSystemInjection !== false) {
-      const verdict = classifyTurn(events)
-      if (verdict.filtered) {
-        this.logger?.info('filtered_turn', {
-          message: '跳过机器注入回合（整回合没有真人消息）',
-          sessionId: state.id,
-          turn,
-          project: state.project,
-          data: {
-            rule: verdict.rule,
-            source_kind: verdict.label,
-            user_messages: verdict.userMessages,
-          },
-        })
-        state.events = []
-        state.episodes = []
-        state.pendingDetail = []
-        return
-      }
-    }
-
-    const summary = summarizeTurn(events)
+    // Every turn is stored — there is no injection filter. Only the *title*
+    // distinguishes a message relayed by another agent (see src/source.js), and
+    // such a turn takes the next round number for this session.
+    const relayed = firstRelayedMessage(events)
+    if (relayed) state.relayedTurns += 1
+    const summary = summarizeTurn(events, { round: state.relayedTurns })
     const userText = extractUserText(events)
     const raw = renderTranscript(events)
     const extra = state.pendingDetail.length > 0 ? `## 补充说明（memory_save）\n${state.pendingDetail.join('\n\n')}` : ''
